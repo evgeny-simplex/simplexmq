@@ -1,0 +1,31 @@
+From 20070bac60fae73010171cfc1771ab121a51b02d Mon Sep 17 00:00:00 2001
+From: "Evgeny @ SimpleX Chat"
+ <259188159+evgeny-simplex@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:26:39 +0000
+Subject: [PATCH] Allow base-4.22, containers-0.8 and template-haskell-2.24
+
+---
+ postgresql-simple.cabal | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/postgresql-simple.cabal b/postgresql-simple.cabal
+index 12754f9..38bd9a1 100644
+--- a/postgresql-simple.cabal
++++ b/postgresql-simple.cabal
+@@ -78,10 +78,10 @@ library
+ 
+   -- GHC bundled libs
+   build-depends:
+-      base              >=4.12.0.0 && <4.22
++      base              >=4.12.0.0 && <4.23
+     , bytestring        >=0.10.8.2 && <0.13
+-    , containers        >=0.6.0.1  && <0.8
+-    , template-haskell  >=2.14.0.0 && <2.24
++    , containers        >=0.6.0.1  && <0.9
++    , template-haskell  >=2.14.0.0 && <2.25
+     , text              >=1.2.3.0  && <1.3  || >=2.0 && <2.2
+     , time-compat       >=1.9.5    && <1.12
+     , transformers      >=0.5.6.2  && <0.7
+-- 
+2.43.0
+

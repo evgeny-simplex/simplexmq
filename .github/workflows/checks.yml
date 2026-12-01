@@ -1,0 +1,107 @@
+name: checks
+
+on:
+  push:
+    branches:
+      - ep/ghc-914-checks
+  workflow_dispatch:
+
+jobs:
+  solver:
+    name: "cabal --dry-run, GHC 9.14.1"
+    runs-on: ubuntu-24.04
+    env:
+      GHCUP_INSTALL_BASE_PREFIX: /home/runner/work/ghcup
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v4
+
+      - name: Install GHC 9.14.1 and cabal 3.10.3.0, 3.12.1.0, 3.14.1.1, 3.16.1.0
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev libgmp-dev libnuma-dev pkg-config
+          mkdir -p "$GHCUP_INSTALL_BASE_PREFIX"
+          curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_GHC_VERSION=9.14.1 BOOTSTRAP_HASKELL_CABAL_VERSION=3.16.1.0 BOOTSTRAP_HASKELL_INSTALL_NO_STACK=1 sh
+          for v in 3.10.3.0 3.12.1.0 3.14.1.1; do "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin/ghcup" install cabal "$v"; done
+          echo "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin" >> "$GITHUB_PATH"
+
+      - name: Update package index
+        run: |
+          for v in 3.10.3.0 3.12.1.0 3.14.1.1 3.16.1.0; do "cabal-$v" update; done
+
+      - name: Prepare postgresql-simple 20070bac
+        run: bash scripts/checks/postgresql-simple.sh "$GITHUB_WORKSPACE"
+
+      - name: Build plans
+        run: bash scripts/checks/solve.sh
+
+      - name: Upload plans
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: plans
+          path: |
+            plans/*.log
+            plans/*/cache/plan.json
+            plans/summary.txt
+
+  postgresql-simple:
+    name: "postgresql-simple 20070bac, its CI steps with GHC 9.14.1"
+    runs-on: ubuntu-24.04
+    env:
+      GHCUP_INSTALL_BASE_PREFIX: /home/runner/work/ghcup
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v4
+
+      - name: Install GHC 9.14.1 and cabal 3.16.0.0
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev libgmp-dev libnuma-dev pkg-config
+          mkdir -p "$GHCUP_INSTALL_BASE_PREFIX"
+          curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_GHC_VERSION=9.14.1 BOOTSTRAP_HASKELL_CABAL_VERSION=3.16.0.0 BOOTSTRAP_HASKELL_INSTALL_NO_STACK=1 sh
+          echo "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin" >> "$GITHUB_PATH"
+
+      - name: Update package index
+        run: cabal-3.16.0.0 update
+
+      - name: Prepare postgresql-simple 20070bac
+        run: bash scripts/checks/postgresql-simple.sh "$GITHUB_WORKSPACE"
+
+      - name: Build and test
+        env:
+          LANG: C.UTF-8
+          DATABASE_CONNSTRING: "host=localhost port=5432 user=postgres password=postgres dbname=postgres"
+        run: bash scripts/checks/postgresql-simple-tests.sh
+
+  docker-image:
+    name: "Dockerfile, smp-server, linux/amd64"
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Docker Buildx
+        uses: simplex-chat/docker-setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: simplex-chat/docker-build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          build-args: |
+            APP=smp-server
+            APP_PORT=443 5223
