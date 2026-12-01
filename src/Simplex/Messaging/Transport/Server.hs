@@ -59,7 +59,7 @@ import Data.Default (def)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IM
 import Data.List (find)
-import Data.Maybe (fromJust, fromMaybe, maybeToList)
+import Data.Maybe (fromJust, fromMaybe, isJust, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.X509 as X
@@ -74,6 +74,7 @@ import qualified Network.TLS as T
 import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.Shared
 import Simplex.Messaging.Util (catchAll_, labelMyThread, stateTVar', tshow, unlessM)
+import System.Environment (lookupEnv)
 import System.Exit (exitFailure)
 import System.IO.Error (tryIOError)
 import System.Mem.Weak (Weak, deRefWeak)
@@ -191,7 +192,9 @@ runTransportServerSocketState ss started getSocket threadLabel srvSupported srvC
     tCfg = serverTransportConfig cfg
     setupTLS conn = do
       sniUsed <- newTVarIO False
-      let srvParams = supportedTLSServerParams srvSupported srvCreds sniUsed $ serverALPN cfg
+      clientAuthOnly <- isJust <$> lookupEnv "SMQ_CLIENT_AUTH_ONLY"
+      let supported = if clientAuthOnly then srvSupported {T.supportedClientCertificatePurposes = T.supportedClientCertificatePurposes def} else srvSupported
+          srvParams = supportedTLSServerParams supported srvCreds sniUsed $ serverALPN cfg
       h <- setupTLS_ srvParams
       sni <- readTVarIO sniUsed
       pure (sni, h)

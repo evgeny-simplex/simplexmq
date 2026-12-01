@@ -7,6 +7,10 @@ WATCHED = [
     "containers",
     "text",
     "directory",
+    "unix",
+    "filepath",
+    "process",
+    "time",
     "template-haskell",
     "deepseq",
     "aeson",
@@ -42,5 +46,10 @@ for path in sys.argv[1:]:
         if name in pkgs and pkgs[name][1] != "source-repo":
             print(f"  FAIL: {name} is from {pkgs[name][1]}, not from git")
             failed = True
+    if plan["compiler-id"] == "ghc-9.6.3":
+        for name in ["directory", "unix", "filepath", "process"]:
+            if name in pkgs and pkgs[name][1] != "pre-existing":
+                print(f"  FAIL: {name} {pkgs[name][0]} is from {pkgs[name][1]}, not installed with GHC")
+                failed = True
 
 sys.exit(1 if failed else 0)
