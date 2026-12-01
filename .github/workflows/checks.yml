@@ -15,6 +15,12 @@ jobs:
       - name: Clone project
         uses: actions/checkout@v4
 
+      - name: Clone the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: da990822488f766759b1f1f1206511c5e5263169
+          path: base
+
       - name: Install GHC 9.6.3, GHC 9.14.1 and cabal 3.14.1.1
         shell: bash
         run: |
@@ -40,6 +46,7 @@ jobs:
             plans/*.log
             plans/*/cache/plan.json
             plans/summary.txt
+            plans/base-summary.txt
 
   build:
     name: "build, ubuntu-24.04 x86-64, GHC 9.6.3"

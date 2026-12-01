@@ -23,10 +23,15 @@ WATCHED = [
     "serialise",
     "warp",
     "warp-tls",
+    "hashable",
+    "constraints",
+    "network-transport",
+    "scientific",
 ]
 
+report = sys.argv[1] == "--report"
 failed = False
-for path in sys.argv[1:]:
+for path in sys.argv[2:] if report else sys.argv[1:]:
     with open(path) as f:
         plan = json.load(f)
     units = plan["install-plan"]
@@ -52,4 +57,4 @@ for path in sys.argv[1:]:
                 print(f"  FAIL: {name} {pkgs[name][0]} is from {pkgs[name][1]}, not installed with GHC")
                 failed = True
 
-sys.exit(1 if failed else 0)
+sys.exit(1 if failed and not report else 0)

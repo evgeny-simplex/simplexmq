@@ -27,5 +27,19 @@ cabal build --dry-run --builddir=plans/ghc9141-installed-directory -w ghc-9.14.1
 echo "ghc9141-installed-directory: exit ${PIPESTATUS[0]}" | tee -a plans/ghc9141-installed-directory.log
 echo "::endgroup::"
 
-python3 scripts/checks/plans.py plans/*/cache/plan.json | tee plans/summary.txt || status=1
+solve_base() {
+  local name=$1
+  shift
+  echo "::group::base-$name: cabal build --dry-run $*"
+  (cd base && cabal build --dry-run --builddir="../plans/base-$name" "$@") 2>&1 | tee "plans/base-$name.log"
+  echo "::endgroup::"
+}
+
+solve_base ghc963-standard -w ghc-9.6.3 all
+solve_base ghc963-server-postgres-tests -w ghc-9.6.3 --enable-tests -fserver_postgres all
+solve_base ghc963-client-postgres-tests -w ghc-9.6.3 --enable-tests -fserver_postgres -fclient_postgres -fslow_servers simplexmq-test
+solve_base ghc963-client-library -w ghc-9.6.3 -fclient_library all
+
+python3 scripts/checks/plans.py plans/ghc*/cache/plan.json | tee plans/summary.txt || status=1
+python3 scripts/checks/plans.py --report plans/base-*/cache/plan.json | tee plans/base-summary.txt
 exit $status
