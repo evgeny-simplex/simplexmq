@@ -9,6 +9,8 @@ jobs:
   solver:
     name: "cabal --dry-run, GHC 9.6.3 and 9.14.1"
     runs-on: ubuntu-24.04
+    env:
+      GHCUP_INSTALL_BASE_PREFIX: /home/runner
     steps:
       - name: Clone project
         uses: actions/checkout@v4
