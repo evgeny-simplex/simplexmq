@@ -30,7 +30,7 @@ import Data.Char (toUpper)
 import Data.Default (def)
 import Data.IORef (readIORef)
 import Data.List (isPrefixOf, isSuffixOf)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import Network.HPACK.Token (tokenKey)
@@ -52,6 +52,7 @@ import Simplex.Messaging.Transport (simplexMQVersion)
 import Simplex.Messaging.Transport.Server (CredentialCheck, ReloadableCredential (ReloadableCredential, currentCredential), ServerCredentials (..), loadCredential, newReloadableCredential, withCredentialReload)
 import Simplex.Messaging.Util (tshow)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist)
+import System.Environment (lookupEnv)
 import System.FilePath
 import UnliftIO.Concurrent (forkFinally)
 import UnliftIO.Exception (Exception (displayException), bracket, finally, throwIO)
@@ -92,13 +93,18 @@ runHTTPSServer WebHttpsParams {port, cert, key, checkCredential, credentialCheck
   logInfo $ "Serving static site on port " <> tshow port <> " (TLS)"
   let creds = ServerCredentials {caCertificateFile = Nothing, certificateFile = cert, privateKeyFile = key}
   reloadable <- newReloadableCredential checkCredential creds =<< either throwIO pure =<< loadCredential creds
+  staticGroups <- isJust <$> lookupEnv "SMQ_STATIC_GROUPS"
   withCredentialReload credentialCheckInterval reloadable $
-    WT.runTLS (tlsSettings reloadable) (mkSettings port) app
+    WT.runTLS (tlsSettings staticGroups reloadable) (mkSettings port) app
   where
-    tlsSettings ReloadableCredential {currentCredential} =
+    tlsSettings staticGroups ReloadableCredential {currentCredential} =
       WT.defaultTlsSettings
         { WT.tlsCredentials = Just mempty,
-          WT.tlsServerHooks = def {TLS.onServerNameIndication = \_ -> (\cred -> TLS.Credentials [cred]) <$> readTVarIO currentCredential}
+          WT.tlsServerHooks =
+            def
+              { TLS.onServerNameIndication = \_ -> (\cred -> TLS.Credentials [cred]) <$> readTVarIO currentCredential,
+                TLS.onSelectKeyShare = if staticGroups then \_ -> TLS.onSelectKeyShare def [[TLS.X25519, TLS.P256, TLS.P384]] else TLS.onSelectKeyShare def
+              }
         }
 
 -- | Prepare context and prepare HTTP handler for TLS connections that already passed TLS.handshake and ALPN check.

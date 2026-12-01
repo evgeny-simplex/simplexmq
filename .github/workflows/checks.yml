@@ -197,3 +197,45 @@ jobs:
         with:
           name: interop
           path: interop/
+
+  rcp-alert:
+    name: "XRCP refusal and static site key exchange"
+    needs: build
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v4
+
+      - name: Download binaries of this change
+        uses: actions/download-artifact@v4
+        with:
+          name: new-binaries
+          path: new
+
+      - name: Install tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp10 libpq5 tcpdump
+
+      - name: Run tests with packet capture
+        run: bash scripts/checks/rcp-alert.sh
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rcp-alert
+          path: rcp-alert/
