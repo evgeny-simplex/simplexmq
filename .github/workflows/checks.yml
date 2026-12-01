@@ -10,7 +10,7 @@ jobs:
     name: "cabal --dry-run, GHC 9.6.3 and 9.14.1"
     runs-on: ubuntu-24.04
     env:
-      GHCUP_INSTALL_BASE_PREFIX: /home/runner
+      GHCUP_INSTALL_BASE_PREFIX: /home/runner/work/ghcup
     steps:
       - name: Clone project
         uses: actions/checkout@v4
@@ -20,9 +20,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libpq-dev libgmp-dev libnuma-dev pkg-config
+          mkdir -p "$GHCUP_INSTALL_BASE_PREFIX"
           curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_GHC_VERSION=9.6.3 BOOTSTRAP_HASKELL_CABAL_VERSION=3.14.1.1 BOOTSTRAP_HASKELL_INSTALL_NO_STACK=1 sh
-          ~/.ghcup/bin/ghcup install ghc 9.14.1
-          echo "$HOME/.ghcup/bin" >> "$GITHUB_PATH"
+          "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin/ghcup" install ghc 9.14.1
+          echo "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin" >> "$GITHUB_PATH"
 
       - name: Update package index
         run: cabal update
