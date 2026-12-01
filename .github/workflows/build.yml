@@ -147,7 +147,10 @@ jobs:
 
       - name: Prepare postgresql-simple 20070bac
         shell: bash
-        run: bash scripts/checks/postgresql-simple.sh /project
+        run: |
+          bash scripts/checks/postgresql-simple.sh /project
+          python3 scripts/checks/ubuntu-mirror.py Dockerfile.build
+          git update-index --assume-unchanged Dockerfile.build
 
       - name: Set up Docker Buildx
         uses: simplex-chat/docker-setup-buildx-action@v3
