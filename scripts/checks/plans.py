@@ -7,6 +7,8 @@ WATCHED = [
     "containers",
     "text",
     "directory",
+    "template-haskell",
+    "deepseq",
     "aeson",
     "crypton",
     "ram",

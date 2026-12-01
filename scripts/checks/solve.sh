@@ -19,7 +19,7 @@ solve ghc963-standard -w ghc-9.6.3 all
 solve ghc963-server-postgres-tests -w ghc-9.6.3 --enable-tests -fserver_postgres all
 solve ghc963-client-postgres-tests -w ghc-9.6.3 --enable-tests -fserver_postgres -fclient_postgres -fslow_servers simplexmq-test
 solve ghc963-client-library -w ghc-9.6.3 -fclient_library all
-solve ghc9141-client-library -w ghc-9.14.1 -fclient_library all
+solve ghc9141-client-library -w ghc-9.14.1 -fclient_library --allow-newer=simplexmq:template-haskell all
 
 python3 scripts/checks/plans.py plans/*/cache/plan.json | tee plans/summary.txt || status=1
 exit $status
