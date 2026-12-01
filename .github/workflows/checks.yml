@@ -1,0 +1,196 @@
+name: checks
+
+on:
+  push:
+    branches:
+      - ep/crypton-2-checks
+
+jobs:
+  solver:
+    name: "cabal --dry-run, GHC 9.6.3 and 9.14.1"
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v4
+
+      - name: Install GHC 9.6.3, GHC 9.14.1 and cabal 3.14.1.1
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpq-dev libgmp-dev libnuma-dev pkg-config
+          curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_GHC_VERSION=9.6.3 BOOTSTRAP_HASKELL_CABAL_VERSION=3.14.1.1 BOOTSTRAP_HASKELL_INSTALL_NO_STACK=1 sh
+          ~/.ghcup/bin/ghcup install ghc 9.14.1
+          echo "$HOME/.ghcup/bin" >> "$GITHUB_PATH"
+
+      - name: Update package index
+        run: cabal update
+
+      - name: Build plans
+        run: bash scripts/checks/solve.sh
+
+      - name: Upload plans
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: plans
+          path: |
+            plans/*.log
+            plans/*/cache/plan.json
+            plans/summary.txt
+
+  build:
+    name: "build, ubuntu-24.04 x86-64, GHC 9.6.3"
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    env:
+      image_cache: ghcr.io/${{ github.repository_owner }}/simplexmq-build-cache:24.04-x86-64-ghc9.6.3
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v3
+        with:
+          submodules: recursive
+
+      - name: Set up Docker Buildx
+        uses: simplex-chat/docker-setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Compute image cache week
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Build Docker image
+        uses: simplex-chat/docker-build-push-action@v6
+        with:
+          context: .
+          load: true
+          file: Dockerfile.build
+          tags: build/24.04:latest
+          build-args: |
+            TAG=24.04
+            GHC=9.6.3
+          cache-from: type=registry,ref=${{ env.image_cache }}-${{ steps.week.outputs.week }}
+
+      - name: Start container
+        shell: bash
+        run: |
+          mkdir -p ~/.cabal
+          docker run -t -d \
+            --name builder \
+            -v ~/.cabal:/root/.cabal \
+            -v /home/runner/work/_temp:/home/runner/work/_temp \
+            -v ${{ github.workspace }}:/project \
+            build/24.04:latest
+
+      - name: Compute cache key prefixes
+        id: keys
+        run: |
+          toolchain=$(docker exec builder dpkg-query -W -f '${db:Status-Status} ${binary:Package} ${Version}\n' 'binutils*' 'cpp*' 'gcc*' '*-dev' | grep '^installed ' | sha256sum | cut -c1-16)
+          echo "deps=checks-deps-24.04-x86-64-ghc9.6.3-$toolchain" >> "$GITHUB_OUTPUT"
+          echo "dist=checks-dist-24.04-x86-64-ghc9.6.3-$toolchain" >> "$GITHUB_OUTPUT"
+
+      - name: Restore dependencies from cache
+        id: restore-deps
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cabal/store
+          key: ${{ steps.keys.outputs.deps }}-${{ github.sha }}
+          restore-keys: ${{ steps.keys.outputs.deps }}-
+
+      - name: Restore build directory from cache
+        id: restore-dist
+        uses: actions/cache/restore@v4
+        with:
+          path: dist-postgres
+          key: ${{ steps.keys.outputs.dist }}-${{ github.sha }}
+          restore-keys: ${{ steps.keys.outputs.dist }}-
+
+      - name: Build servers, xftp CLI and tests
+        id: build
+        shell: docker exec -t builder sh -eu {0}
+        run: |
+          chmod -fR 777 ~/.cabal ./dist-postgres || :; git config --global --add safe.directory '*'
+          cabal update
+          cabal build --builddir=dist-postgres --jobs=$(nproc) --enable-tests -fserver_postgres --ghc-options=-O0
+          mkdir -p /project/new
+          for i in smp-server xftp-server xftp simplexmq-test; do
+            cp "$(find /project/dist-postgres -name "$i" -type f -executable)" /project/new/
+          done
+
+      - name: Save dependencies to cache
+        if: ${{ !cancelled() && steps.restore-deps.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cabal/store
+          key: ${{ steps.keys.outputs.deps }}-${{ github.sha }}
+
+      - name: Save build directory to cache
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.restore-dist.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: dist-postgres
+          key: ${{ steps.keys.outputs.dist }}-${{ github.sha }}
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: new-binaries
+          path: new/
+
+  interop:
+    name: "interop with released clients and servers"
+    needs: build
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v4
+
+      - name: Download binaries of this change
+        uses: actions/download-artifact@v4
+        with:
+          name: new-binaries
+          path: new
+
+      - name: Download released binaries
+        shell: bash
+        run: |
+          mkdir -p rel
+          for i in smp-server xftp-server xftp; do
+            curl -fsSL -o "rel/$i" "https://github.com/simplex-chat/simplexmq/releases/download/v7.1.0/$i-ubuntu-24_04-x86-64"
+          done
+          curl -fsSL -o rel/simplex-chat "https://github.com/simplex-chat/simplex-chat/releases/download/v7.1.5/simplex-chat-ubuntu-24_04-x86_64"
+          sha256sum rel/* new/*
+
+      - name: Install tools
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp10 libpq5 tcpdump python3-websockets
+
+      - name: Run interop scenarios
+        run: bash scripts/checks/interop.sh
+
+      - name: Upload interop results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop
+          path: interop/

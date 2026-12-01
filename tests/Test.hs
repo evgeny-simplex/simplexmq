@@ -2,7 +2,7 @@
 {-# LANGUAGE TypeApplications #-}
 
 import AgentTests (agentCoreTests, agentTests)
-import AgentTests.FunctionalAPITests (functionalAPITimingTests)
+import AgentTests.FunctionalAPITests (functionalAPITimingTests, interopTests)
 import CLITests
 import Control.Exception (bracket_)
 import Control.Logger.Simple
@@ -146,6 +146,7 @@ main = do
           describe "XFTP Web Client" xftpWebTests
           describe "XRCP" remoteControlTests
           describe "Web" webTests
+          describe "Interop" interopTests
         sequential $ do
           describe "Core tests" $ do
             describe "Retry interval tests" retryIntervalTests

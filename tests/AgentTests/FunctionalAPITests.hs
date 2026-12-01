@@ -21,6 +21,7 @@
 module AgentTests.FunctionalAPITests
   ( functionalAPITests,
     functionalAPITimingTests,
+    interopTests,
     testServerMatrix2,
     withAgentClientsCfg2,
     withAgentClientsCfgServers2,
@@ -130,6 +131,7 @@ import Simplex.Messaging.Version (VersionRange (..))
 import qualified Simplex.Messaging.Version as V
 import Simplex.Messaging.Version.Internal (Version (..))
 import System.Directory (copyFile, removeFile, renameFile)
+import System.Environment (getEnv)
 import System.FilePath ((</>))
 import Test.Hspec hiding (fit, it)
 import UnliftIO
@@ -875,6 +877,13 @@ runAgentClientTestPQ viaProxy (alice, aPQ) (bob, bPQ) baseId =
     liftIO $ noMessages alice "nothing else should be delivered to alice"
   where
     msgId = subtract baseId . fst
+
+interopTests :: Spec
+interopTests =
+  it "agents of this change exchange messages via the SMP server of INTEROP_SMP_SERVER" $ do
+    srv <- either error id . strDecode . B.pack <$> getEnv "INTEROP_SMP_SERVER"
+    runTestCfgServers2 agentCfg agentCfg initAgentServers {smp = userServers [srv]} 1 $
+      runAgentClientTest PQSupportOn True False
 
 pqConnectionMode :: InitialKeys -> PQSupport -> Bool
 pqConnectionMode pqMode1 pqMode2 = supportPQ (CR.connPQEncryption pqMode1) && supportPQ pqMode2
