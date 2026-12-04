@@ -18,6 +18,7 @@ import qualified Crypto.Number.Serialize as BE
 import Crypto.Number.Serialize.LE (i2ospOf_)
 import qualified Crypto.PubKey.Curve25519 as X25519
 import qualified Crypto.PubKey.RSA as RSA
+import Crypto.Random (drgNewSeed, randomBytesGenerate, seedFromInteger)
 import qualified Data.Aeson as J
 import Data.Bits (xor)
 import qualified Data.ByteArray as BA
@@ -53,7 +54,7 @@ import Simplex.Messaging.Crypto.SNTRUP761.Bindings
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.Defines
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI (c_sntrup761_dec, c_sntrup761_enc, c_sntrup761_keypair)
 import Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG (RNGFunc)
-import Simplex.Messaging.Encoding (Large (..), smpDecode, smpEncode)
+import Simplex.Messaging.Encoding (Encoding, Large (..), smpDecode, smpEncode)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Transport.Client
 import Simplex.Messaging.Transport.Credentials (genCredentials)
@@ -143,6 +144,8 @@ cryptoTests = do
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key from modified ciphertext" testSNTRUP761ModifiedCiphertext
     it "should derive implicit rejection key from invalid ciphertext and from other secret key" testSNTRUP761RejectedCiphertexts
     modifyMaxSuccess (const 20) $ it "should derive implicit rejection key for arbitrary secret keys and ciphertexts" testSNTRUP761ArbitrarySecretKeys
+    it "should give equal keys, ciphertexts and shared keys with OpenSSH and libntruprime code" testSNTRUP761Implementations
+    it "should time key pairs, encapsulations and decapsulations of each implementation" testSNTRUP761Times
   describe "BBS+" $ do
     it "should sign and verify" testBBSSignVerify
     it "should derive public key from secret key" testBBSPublicKeyDerivation
@@ -516,6 +519,95 @@ testSNTRUP761ArbitrarySecretKeys =
       (BA.convert r ==) <$> implicitRejectionKey sk c
   where
     randomBytes n = B.pack <$> vectorOf n (choose ('\0', '\255'))
+
+testSNTRUP761Implementations :: IO ()
+testSNTRUP761Implementations =
+  forM_ [0 .. 99] $ \seed -> do
+    let (arbitraryPk, bytes) = B.splitAt c_SNTRUP761_PUBLICKEY_SIZE $ seedBytes seed
+    random <- streamRandom bytes
+    (pk, sk) <- currentKeypair random
+    (ct, ss) <- currentEnc random pk
+    arbitraryEnc <- currentEnc random arbitraryPk
+    let rejected = [flipByte (10 * seed) ct, B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\0', B.replicate c_SNTRUP761_CIPHERTEXT_SIZE '\255']
+    rejectionKeys <- mapM (`currentDec` sk) rejected
+    currentDec ct sk `shouldReturn` ss
+    forM_ [openSSHKEM, libntruprimeKEM] $ \kem -> do
+      kemRandom <- streamRandom bytes
+      keypairBytes kem kemRandom `shouldReturn` (pk, sk)
+      encBytes kem kemRandom pk `shouldReturn` (ct, ss)
+      encBytes kem kemRandom arbitraryPk `shouldReturn` arbitraryEnc
+      decBytes kem ct sk `shouldReturn` ss
+      mapM (\c -> decBytes kem c sk) rejected `shouldReturn` rejectionKeys
+  where
+    flipByte i s = B.take i s <> B.singleton (toEnum $ fromEnum (B.index s i) `xor` 1) <> B.drop (i + 1) s
+
+testSNTRUP761Times :: IO ()
+testSNTRUP761Times = do
+  drg <- C.newRandom
+  times <- sntrup761Times drg 1
+  map implementation times `shouldBe` ["current", "OpenSSH", "libntruprime"]
+  times `shouldSatisfy` all ((> 0) . totalMs)
+
+seedBytes :: Int -> B.ByteString
+seedBytes seed = fst $ randomBytesGenerate 32768 $ drgNewSeed $ seedFromInteger $ toInteger seed
+
+streamRandom :: BA.ByteArray ba => B.ByteString -> IO (Int -> IO ba)
+streamRandom bytes = do
+  stream <- newIORef bytes
+  pure $ \n -> BA.convert <$> atomicModifyIORef' stream (swap . B.splitAt n)
+
+currentKeypair :: (Int -> IO B.ByteString) -> IO (B.ByteString, B.ByteString)
+currentKeypair random =
+  withStreamRNG random $ \rng -> do
+    ((r, pk), sk) <-
+      BA.allocRet c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
+        BA.allocRet c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr -> c_sntrup761_keypair pkPtr skPtr nullPtr rng
+    r `shouldBe` 0
+    pure (pk, sk)
+
+currentEnc :: (Int -> IO B.ByteString) -> B.ByteString -> IO (B.ByteString, B.ByteString)
+currentEnc random pk =
+  withStreamRNG random $ \rng ->
+    BA.withByteArray pk $ \pkPtr ->
+      BA.allocRet c_SNTRUP761_SIZE $ \ssPtr ->
+        BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \ctPtr -> c_sntrup761_enc ctPtr ssPtr pkPtr nullPtr rng
+
+currentDec :: B.ByteString -> B.ByteString -> IO B.ByteString
+currentDec ct sk =
+  BA.withByteArray ct $ \ctPtr ->
+    BA.withByteArray sk $ \skPtr ->
+      BA.alloc c_SNTRUP761_SIZE $ \ssPtr -> c_sntrup761_dec ssPtr ctPtr skPtr
+
+withStreamRNG :: (Int -> IO B.ByteString) -> (FunPtr RNGFunc -> IO a) -> IO a
+withStreamRNG random = bracket (mkRNGFunc $ \_ sz buf -> random (fromIntegral sz) >>= (`BA.copyByteArrayToPtr` buf)) freeHaskellFunPtr
+
+keypairBytes :: BufferKEM -> (Int -> IO BA.ScrubbedBytes) -> IO (B.ByteString, B.ByteString)
+keypairBytes kem random = do
+  (pk, sk) <- bufferKeypair kem random
+  (,) <$> kemBytes pk <*> kemBytes sk
+
+encBytes :: BufferKEM -> (Int -> IO BA.ScrubbedBytes) -> B.ByteString -> IO (B.ByteString, B.ByteString)
+encBytes kem random pk = do
+  (ct, KEMSharedKey ss) <- bufferEnc kem random =<< kemFromBytes pk
+  ctBytes <- kemBytes ct
+  pure (ctBytes, BA.convert ss)
+
+decBytes :: BufferKEM -> B.ByteString -> B.ByteString -> IO B.ByteString
+decBytes kem ct sk = do
+  c <- kemFromBytes ct
+  key <- kemFromBytes sk
+  KEMSharedKey ss <- bufferDec kem c key
+  pure $ BA.convert ss
+
+kemBytes :: Encoding k => k -> IO B.ByteString
+kemBytes k = do
+  Right (Large bytes) <- pure $ smpDecode $ smpEncode k
+  pure bytes
+
+kemFromBytes :: Encoding k => B.ByteString -> IO k
+kemFromBytes bytes = do
+  Right k <- pure $ smpDecode $ smpEncode $ Large bytes
+  pure k
 
 -- BBS+ tests
 
