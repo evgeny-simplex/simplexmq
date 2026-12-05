@@ -21,7 +21,6 @@ jobs:
           - os: macos-latest
           - os: macos-26
             nofile: "256"
-          - os: ubuntu-24.04
     steps:
       - name: Clone project
         uses: actions/checkout@v4
@@ -30,20 +29,29 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Clone observation scripts
+        uses: actions/checkout@v4
+        with:
+          path: observe
+
       - name: Machine
         run: |
           mkdir -p "$RUNNER_TEMP/logs"
           {
-            git log --oneline -2
+            git log --oneline -3
             uname -a
             echo "ulimit -n: $(ulimit -n)"
-            echo "PATH=$PATH"
+            echo "CI=$CI"
+            which -a sqlite3
+            for s in $(which -a sqlite3); do echo "$s: $("$s" --version)"; done
           } 2>&1 | tee "$RUNNER_TEMP/logs/00-machine.log"
+
+      - name: Multicast loopback probe
+        continue-on-error: true
+        run: python3 -I observe/.github/mac-tests/multicast.py 2>&1 | tee "$RUNNER_TEMP/logs/01-multicast.log"
 
       - name: Install GHC 9.14.1 and cabal 3.16.1.0 with ghcup, as README.md states
         run: |
-          export GHCUP_INSTALL_BASE_PREFIX="$HOME"
-          echo "GHCUP_INSTALL_BASE_PREFIX=$HOME" >> "$GITHUB_ENV"
           export BOOTSTRAP_HASKELL_GHC_VERSION=9.14.1
           export BOOTSTRAP_HASKELL_CABAL_VERSION=3.16.1.0
           export BOOTSTRAP_HASKELL_INSTALL_NO_STACK=1
@@ -57,14 +65,12 @@ jobs:
       - name: Toolchain
         run: |
           {
-            which -a ghc cabal ghcup
             ghc --version
             cabal --version
-            cabal path || true
-          } 2>&1 | tee "$RUNNER_TEMP/logs/01-toolchain.log"
+          } 2>&1 | tee "$RUNNER_TEMP/logs/02-toolchain.log"
 
       - name: cabal update
-        run: cabal update 2>&1 | tee "$RUNNER_TEMP/logs/02-cabal-update.log"
+        run: cabal update 2>&1 | tee "$RUNNER_TEMP/logs/03-cabal-update.log"
 
       - name: Plans of the base and of the fix
         continue-on-error: true
@@ -76,8 +82,6 @@ jobs:
               echo "=== $v: $(git -C "$dir" log --oneline -1)"
               echo "=== $v: cabal test --dry-run"
               (cd "$dir" && cabal test --dry-run --builddir=dist-plan-test) || echo "exit code $?"
-              echo "=== $v: cabal list-bin simplexmq-test"
-              (cd "$dir" && cabal list-bin simplexmq-test --builddir=dist-plan-test) || echo "exit code $?"
               echo "=== $v: cabal build --dry-run"
               (cd "$dir" && cabal build --dry-run --builddir=dist-plan-default) || echo "exit code $?"
               cp "$dir/dist-plan-default/cache/plan.json" "$RUNNER_TEMP/logs/plan-$v-default.json"
@@ -86,6 +90,7 @@ jobs:
               cp "$dir/dist-plan-tests/cache/plan.json" "$RUNNER_TEMP/logs/plan-$v-tests.json"
             } 2>&1 | tee "$RUNNER_TEMP/logs/10-plans-$v.log"
           done
+          rm -rf dist-plan-test dist-plan-default dist-plan-tests
 
       - name: Upload plan logs
         if: always()
@@ -96,25 +101,23 @@ jobs:
 
       - name: Cabal store path
         id: store
-        if: runner.os == 'macOS'
         run: echo "dir=$(cabal path --store-dir)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore cabal store and build directory of an earlier run
-        if: runner.os == 'macOS'
+      - name: Restore cabal store and build directory of run 47539613989
         uses: actions/cache/restore@v4
         with:
           path: |
             ${{ steps.store.outputs.dir }}
             dist-newstyle
           key: mac-tests-${{ matrix.os }}-${{ github.run_id }}
-          restore-keys: mac-tests-${{ matrix.os }}-
+          restore-keys: |
+            mac-tests-${{ matrix.os }}-47539613989-
+            mac-tests-${{ matrix.os }}-
 
       - name: Install OpenSSL 3.0 with Homebrew
-        if: runner.os == 'macOS'
         run: brew install openssl@3.0 2>&1 | tee "$RUNNER_TEMP/logs/21-brew-openssl.log"
 
       - name: Write cabal.project.local as simplex-chat's scripts/cabal.project.local.mac
-        if: runner.os == 'macOS'
         run: |
           cat > cabal.project.local <<'EOF'
           ignore-project: False
@@ -132,26 +135,31 @@ jobs:
           EOF
           cat cabal.project.local | tee "$RUNNER_TEMP/logs/22-cabal-project-local.log"
 
-      - name: cabal test
-        if: runner.os == 'macOS'
+      - name: cabal test, without CI and with /usr/bin/sqlite3 first on PATH
         continue-on-error: true
         timeout-minutes: 240
         run: |
           if [ -n "${{ matrix.nofile }}" ]; then ulimit -n "${{ matrix.nofile }}"; fi
-          echo "ulimit -n: $(ulimit -n)" | tee "$RUNNER_TEMP/logs/23-test.log"
+          export PATH="/usr/bin:$PATH"
+          unset CI
+          {
+            echo "ulimit -n: $(ulimit -n)"
+            echo "CI=${CI:-}"
+            echo "sqlite3: $(command -v sqlite3) $(sqlite3 --version)"
+          } 2>&1 | tee "$RUNNER_TEMP/logs/23-test.log"
           cabal test 2>&1 | tee -a "$RUNNER_TEMP/logs/23-test.log"
 
       - name: Test summary
-        if: always() && runner.os == 'macOS'
+        if: always()
         run: |
           {
-            grep -n -E "examples?, [0-9]+ failures?|^Failures:|^  [0-9]+\) |Test suite .* (passed|failed)|rror:|Cannot test|not available|Missing dependency|Could not resolve" "$RUNNER_TEMP/logs/23-test.log" | tail -n 300 || true
+            grep -n -E "examples?, [0-9]+ failures?|^Failures:|^  [0-9]+\) |Test suite .* (passed|failed)|rror:|Cannot test|not available|Missing dependency|Could not resolve|Too many open files|resource exhausted" "$RUNNER_TEMP/logs/23-test.log" | tail -n 300 || true
             git status --porcelain
-            git diff --stat
+            git diff
           } 2>&1 | tee "$RUNNER_TEMP/logs/30-summary.log"
 
       - name: Upload logs
-        if: always() && runner.os == 'macOS'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: logs-${{ matrix.os }}
