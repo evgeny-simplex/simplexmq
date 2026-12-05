@@ -101,7 +101,7 @@ jobs:
 
       - name: Cabal store path
         id: store
-        run: echo "dir=$(cabal path --store-dir)" >> "$GITHUB_OUTPUT"
+        run: echo "dir=$HOME/.cabal/store" >> "$GITHUB_OUTPUT"
 
       - name: Restore cabal store and build directory of run 47539613989
         uses: actions/cache/restore@v4
