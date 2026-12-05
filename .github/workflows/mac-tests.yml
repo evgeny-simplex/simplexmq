@@ -14,33 +14,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-26]
+        os: [macos-latest, macos-26, ubuntu-24.04]
     steps:
       - name: Clone project
         uses: actions/checkout@v4
         with:
           submodules: recursive
-          fetch-depth: 0
 
       - name: Machine
         run: |
           mkdir -p "$RUNNER_TEMP/logs"
           {
-            sw_vers
             uname -a
-            sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
             echo "ulimit -n: $(ulimit -n)"
-            echo "ulimit -Hn: $(ulimit -Hn)"
-            launchctl limit maxfiles || true
-            xcode-select -p
-            clang --version
             echo "PATH=$PATH"
             which -a ghc cabal ghcup openssl sqlite3 node || true
             openssl version || true
             sqlite3 --version || true
             ls -d ~/.ghcup ~/.cabal ~/.config/cabal ~/.local/state/cabal 2>&1 || true
-            brew --prefix
-            ls /opt/homebrew/opt | grep -i -E "openssl|sqlite" || true
           } 2>&1 | tee "$RUNNER_TEMP/logs/00-machine.log"
 
       - name: Install GHC 9.14.1 and cabal 3.16.1.0 with ghcup, as README.md states
@@ -61,66 +52,27 @@ jobs:
             which -a ghc cabal ghcup
             ghc --version
             cabal --version
-            ghcup --version
-            ghcup list -t cabal
-            ghcup list -t ghc -c installed
             cabal path || true
-            ghc --info | grep -i -E "C compiler|ld command|target platform"
           } 2>&1 | tee "$RUNNER_TEMP/logs/01-toolchain.log"
 
       - name: cabal update
         run: cabal update 2>&1 | tee "$RUNNER_TEMP/logs/02-cabal-update.log"
 
-      - name: "Plan: cabal test --dry-run"
+      - name: "Plan: cabal test --dry-run -v3"
         continue-on-error: true
-        run: cabal test --dry-run 2>&1 | tee "$RUNNER_TEMP/logs/10-plan-test.log"
+        run: cabal test --dry-run -v3 --builddir=dist-plan-test 2>&1 | tee "$RUNNER_TEMP/logs/10-plan-test-v3.log" | grep -v -E "^(\[__|Reading|Environment|creating|Using|Checking|Running|/)" | tail -n 40
+
+      - name: "Plan: cabal build --dry-run"
+        continue-on-error: true
+        run: |
+          cabal build --dry-run --builddir=dist-plan-default 2>&1 | tee "$RUNNER_TEMP/logs/11-plan-build.log"
+          cp dist-plan-default/cache/plan.json "$RUNNER_TEMP/logs/plan-default.json"
 
       - name: "Plan: cabal build --enable-tests --dry-run"
         continue-on-error: true
-        run: cabal build --enable-tests --dry-run 2>&1 | tee "$RUNNER_TEMP/logs/11-plan-build-enable-tests.log"
-
-      - name: "Plan on master (58b9ad47): cabal test --dry-run"
-        continue-on-error: true
         run: |
-          git worktree add "$RUNNER_TEMP/smq-master" 58b9ad47
-          cd "$RUNNER_TEMP/smq-master"
-          {
-            git log --oneline -1
-            cabal test --dry-run
-          } 2>&1 | tee "$RUNNER_TEMP/logs/12-master-plan-test.log"
-
-      - name: "Plan on master (58b9ad47): cabal build --enable-tests --dry-run"
-        continue-on-error: true
-        working-directory: ${{ runner.temp }}/smq-master
-        run: cabal build --enable-tests --dry-run 2>&1 | tee "$RUNNER_TEMP/logs/13-master-plan-build-enable-tests.log"
-
-      - name: "Plan with older cabal-install"
-        continue-on-error: true
-        run: |
-          for v in 3.14.2.0 3.12.1.0; do
-            {
-              echo "=== cabal $v"
-              ghcup install cabal "$v"
-              "cabal-$v" --version
-              echo "=== cabal-$v test --dry-run"
-              "cabal-$v" test --dry-run --builddir="dist-cabal-$v" || echo "exit code $?"
-              echo "=== cabal-$v build --enable-tests --dry-run"
-              "cabal-$v" build --enable-tests --dry-run --builddir="dist-cabal-$v" || echo "exit code $?"
-            } 2>&1 | tee "$RUNNER_TEMP/logs/14-plan-cabal-$v.log"
-          done
-
-      - name: "Plan with a package index older than index-state"
-        continue-on-error: true
-        run: |
-          {
-            cabal update hackage.haskell.org,2026-10-01T00:00:00Z
-            echo "=== cabal test --dry-run"
-            cabal test --dry-run --builddir=dist-old-index || echo "exit code $?"
-            echo "=== cabal build --enable-tests --dry-run"
-            cabal build --enable-tests --dry-run --builddir=dist-old-index || echo "exit code $?"
-            echo "=== cabal update"
-            cabal update
-          } 2>&1 | tee "$RUNNER_TEMP/logs/15-plan-old-index.log"
+          cabal build --enable-tests --dry-run --builddir=dist-plan-tests 2>&1 | tee "$RUNNER_TEMP/logs/12-plan-build-enable-tests.log"
+          cp dist-plan-tests/cache/plan.json "$RUNNER_TEMP/logs/plan-tests.json"
 
       - name: Upload plan logs
         if: always()
@@ -131,10 +83,11 @@ jobs:
 
       - name: Cabal store path
         id: store
+        if: runner.os == 'macOS'
         run: echo "dir=$(cabal path --store-dir)" >> "$GITHUB_OUTPUT"
 
       - name: Restore cabal store and build directory of an earlier run
-        id: restore
+        if: runner.os == 'macOS'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -143,16 +96,18 @@ jobs:
           key: mac-tests-${{ matrix.os }}-${{ github.run_id }}
           restore-keys: mac-tests-${{ matrix.os }}-
 
-      - name: "cabal test without cabal.project.local"
-        id: test-no-local
+      - name: "cabal test --enable-tests without cabal.project.local"
+        if: runner.os == 'macOS'
         continue-on-error: true
         timeout-minutes: 150
-        run: cabal test 2>&1 | tee "$RUNNER_TEMP/logs/20-test-no-local.log"
+        run: cabal test --enable-tests 2>&1 | tee "$RUNNER_TEMP/logs/20-test-no-local.log"
 
       - name: Install OpenSSL 3.0 with Homebrew
+        if: runner.os == 'macOS'
         run: brew install openssl@3.0 2>&1 | tee "$RUNNER_TEMP/logs/21-brew-openssl.log"
 
       - name: Write cabal.project.local as simplex-chat's scripts/cabal.project.local.mac
+        if: runner.os == 'macOS'
         run: |
           cat > cabal.project.local <<'EOF'
           ignore-project: False
@@ -170,14 +125,14 @@ jobs:
           EOF
           cat cabal.project.local | tee "$RUNNER_TEMP/logs/22-cabal-project-local.log"
 
-      - name: "cabal test with cabal.project.local"
-        id: test-local
+      - name: "cabal test --enable-tests with cabal.project.local"
+        if: runner.os == 'macOS'
         continue-on-error: true
         timeout-minutes: 240
-        run: cabal test 2>&1 | tee "$RUNNER_TEMP/logs/23-test-local.log"
+        run: cabal test --enable-tests 2>&1 | tee "$RUNNER_TEMP/logs/23-test-local.log"
 
       - name: Test summary
-        if: always()
+        if: always() && runner.os == 'macOS'
         run: |
           {
             for f in "$RUNNER_TEMP"/logs/2*-test-*.log; do
@@ -189,7 +144,7 @@ jobs:
           } 2>&1 | tee "$RUNNER_TEMP/logs/30-summary.log"
 
       - name: Upload logs
-        if: always()
+        if: always() && runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: logs-${{ matrix.os }}
