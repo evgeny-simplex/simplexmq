@@ -1,7 +1,7 @@
 cabal-version: 3.0
 
 name:           simplexmq
-version:        7.1.0.18
+version:        7.2.0.0
 synopsis:       SimpleXMQ message broker
 description:    This package includes <./docs/Simplex-Messaging-Server.html server>,
                 <./docs/Simplex-Messaging-Client.html client> and
@@ -221,6 +221,7 @@ library
           Simplex.Messaging.Agent.Store.Postgres.Migrations.M20260919_ratchet_verify_codes
           Simplex.Messaging.Agent.Store.Postgres.Migrations.M20260929_ratchet_indexes
           Simplex.Messaging.Agent.Store.Postgres.Migrations.M20261008_rcv_switch_status
+          Simplex.Messaging.Agent.Store.Postgres.Migrations.M20261129_rcv_queue_creations
   else
       exposed-modules:
           Simplex.Messaging.Agent.Store.SQLite
@@ -280,6 +281,7 @@ library
           Simplex.Messaging.Agent.Store.SQLite.Migrations.M20261005_commands_autoincrement
           Simplex.Messaging.Agent.Store.SQLite.Migrations.M20261008_rcv_switch_status
           Simplex.Messaging.Agent.Store.SQLite.Migrations.M20261018_xftp_autoincrement
+          Simplex.Messaging.Agent.Store.SQLite.Migrations.M20261129_rcv_queue_creations
           Simplex.Messaging.Agent.Store.SQLite.Util
   if flag(client_postgres) || flag(server_postgres)
       exposed-modules:
@@ -426,7 +428,7 @@ library
     , transformers ==0.6.*
     , unliftio ==0.2.*
     , unliftio-core ==0.2.*
-    , wide-word ==0.1.6.*
+    , wide-word ==0.2.*
     , yaml ==0.11.*
     , zstd ==0.1.3.*
   default-language: Haskell2010

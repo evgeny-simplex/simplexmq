@@ -15,6 +15,7 @@
 module CoreTests.MsgStoreTests where
 
 import AgentTests.FunctionalAPITests (runRight_)
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM
 import Control.Exception (bracket)
 import Control.Monad
@@ -33,16 +34,20 @@ import Simplex.Messaging.Server.MsgStore.Types
 import Simplex.Messaging.Server.NtfStore
 import Simplex.Messaging.Server.QueueStore
 import Simplex.Messaging.Server.QueueStore.QueueInfo
-import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..))
+import Simplex.Messaging.Server.QueueStore.STM (STMQueueStore (..), withLog')
 import Simplex.Messaging.Server.QueueStore.Types
+import Simplex.Messaging.Server.StoreLog (closeStoreLog, openWriteStoreLog)
+import Simplex.Messaging.SystemTime (getSystemDate)
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
+import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import Util
 
 #if defined(dbServerPostgres)
 import AgentTests.FunctionalAPITests (runRight)
-import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent (forkIO)
+import Control.Concurrent.Async (AsyncCancelled (..), async, cancel, waitCatch)
 import qualified Control.Exception as E
 import Database.PostgreSQL.Simple (Only (..))
 import qualified Database.PostgreSQL.Simple as DB
@@ -50,8 +55,8 @@ import Simplex.Messaging.Agent.Store.Postgres.Common
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfirmation (..))
 import Simplex.Messaging.Server.MsgStore.Postgres
 import Simplex.Messaging.Server.QueueStore.Postgres
+import Simplex.Messaging.SystemTime (SystemDate)
 import SMPClient (testStoreDBOpts)
-import System.Timeout (timeout)
 #endif
 
 msgStoreTests :: Spec
@@ -59,13 +64,18 @@ msgStoreTests = do
   describe "STM message store" $ do
     someMsgStoreTests testSMTStoreConfig
     it "should remove deleted queues from queue store maps" $ withMsgStore testSMTStoreConfig testDeleteQueueMaps
+    it "should time out store log write" testStoreLogTimeout
 #if defined(dbServerPostgres)
   describe "Postgres-only message store" $ do
     someMsgStoreTests testPostgresStoreConfig
     it "should correctly update message counts and canWrite flag" $ withMsgStore testPostgresStoreConfig testUpdateMessageCounts
     it "tryDelPeekMsg (ACK not from NSE) should reset message counts when queue is empty" $ withMsgStore testPostgresStoreConfig testResetMessageCounts
     it "should expire messages across commit batches" $ withMsgStore testPostgresStoreConfig testExpireMessagesInBatches
+    it "should store the dates of several queues in the database" $ withMsgStore testPostgresStoreConfig testUpdateQueuesTimeDB
+    it "should estimate the notifier count from index statistics" $ withMsgStore testPostgresStoreConfig testEstimatedNotifierCount
     it "should fail database operations after the store is closed" $ withMsgStore testPostgresStoreConfig testClosedStore
+    it "should time out database operation" $ withMsgStore testPostgresStoreConfig testDBOperationTimeout
+    it "should stop when cancelled during reconnect after database error" $ withMsgStore testPostgresStoreConfig testReconnectCancel
 #endif
   describe "Notification store" $ do
     it "should remove keys of expired notifications" testExpireNtfs
@@ -77,6 +87,7 @@ msgStoreTests = do
       it "should write/ack messages" $ withMsgStore cfg testWriteAckMessages
       it "should peek the first message of each queue in a batch" $ withMsgStore cfg testPeekMsgs
       it "should not add link data to secured messaging queue" $ withMsgStore cfg testLinkDataSecuredQueue
+      it "should update the dates of several queues" $ withMsgStore cfg testUpdateQueuesTime
 
 -- TODO constrain to STM stores?
 withMsgStore :: MsgStoreClass s => MsgStoreConfig s -> (s -> IO ()) -> IO ()
@@ -276,6 +287,25 @@ testLinkDataSecuredQueue ms = do
     void $ ExceptT $ deleteQueue ms q
     void $ ExceptT $ deleteQueue ms cq
 
+testUpdateQueuesTime :: MsgStoreClass s => s -> IO ()
+testUpdateQueuesTime ms = do
+  g <- C.newRandom
+  (rId1, qr1) <- testNewQueueRec g QMMessaging
+  (rId2, qr2) <- testNewQueueRec g QMMessaging
+  (rId3, qr3) <- testNewQueueRec g QMMessaging
+  today <- getSystemDate
+  let storedDate q = fmap (\QueueRec {updatedAt} -> updatedAt) <$> readTVarIO (queueRec q)
+  runRight_ $ do
+    q1 <- ExceptT $ addQueue ms rId1 qr1
+    q2 <- ExceptT $ addQueue ms rId2 qr2
+    q3 <- ExceptT $ addQueue ms rId3 qr3
+    void $ ExceptT $ deleteQueue ms q3
+    ExceptT $ updateQueuesTime (queueStore ms) today [q1, q2, q3]
+    liftIO $ do
+      storedDate q1 `shouldReturn` Just (Just today)
+      storedDate q2 `shouldReturn` Just (Just today)
+      storedDate q3 `shouldReturn` Nothing
+
 -- sizes of queues, senders, links and notifiers maps
 type QueueMapSizes = (Int, Int, Int, Int)
 
@@ -322,6 +352,13 @@ testDeleteQueueMaps ms = do
   queueMapSizes ms `shouldReturn` (0, 0, 0, 0)
   where
     expectAuth = either (`shouldBe` AUTH) (\_ -> expectationFailure "deleted queue is still found")
+
+testStoreLogTimeout :: HasTestEnv => IO ()
+testStoreLogTimeout = do
+  sl <- openWriteStoreLog False $ testPath "store.log"
+  sl_ <- newTVarIO $ Just sl
+  timeout 100000 (withLog' "test" sl_ $ \_ -> threadDelay 500000) `shouldReturn` Nothing
+  closeStoreLog sl
 
 mkMsgNtf :: TVar ChaChaDRG -> Int64 -> IO MsgNtf
 mkMsgNtf g ts = do
@@ -482,6 +519,45 @@ testExpireMessagesInBatches ms = do
       where
         go n = write q "fill" >>= maybe (pure n) (const $ go (n + 1))
 
+testEstimatedNotifierCount :: PostgresMsgStore -> IO ()
+testEstimatedNotifierCount ms = do
+  g <- C.newRandom
+  qs@(q1 : q2 : _) <- replicateM queueCount' $ do
+    (rId, qr) <- testNewQueueRec g QMMessaging
+    runRight $ ExceptT $ addQueue ms rId qr
+  runRight_ $ forM_ (take notifierCount' qs) $ \q -> do
+    nId <- liftIO $ atomically $ EntityId <$> C.randomBytes 24 g
+    creds <- liftIO $ testNtfCreds g
+    void $ ExceptT $ addQueueNotifier st q creds {notifierId = nId}
+  runRight_ $ do
+    void $ ExceptT $ deleteQueue ms q1
+    void $ ExceptT $ deleteQueueNotifier st q2
+  void $ withTransaction (dbStore st) (`DB.execute_` "ANALYZE msg_queues")
+  notifierCount <$> getEntityCounts @(StoreQueue PostgresMsgStore) st `shouldReturn` notifierCount' - 2
+  where
+    st = queueStore ms
+    queueCount' = 20
+    notifierCount' = 12
+
+testUpdateQueuesTimeDB :: PostgresMsgStore -> IO ()
+testUpdateQueuesTimeDB ms = do
+  g <- C.newRandom
+  (rId1, qr1) <- testNewQueueRec g QMMessaging
+  (rId2, qr2) <- testNewQueueRec g QMMessaging
+  today <- getSystemDate
+  runRight_ $ do
+    q1 <- ExceptT $ addQueue ms rId1 qr1
+    q2 <- ExceptT $ addQueue ms rId2 qr2
+    void $ ExceptT $ deleteQueue ms q2
+    ExceptT $ updateQueuesTime (queueStore ms) today [q1, q2]
+  storedDate rId1 `shouldReturn` [Just today]
+  storedDate rId2 `shouldReturn` [Nothing]
+  where
+    storedDate :: RecipientId -> IO [Maybe SystemDate]
+    storedDate rId =
+      withTransaction (dbStore $ queueStore ms) $ \db ->
+        map fromOnly <$> DB.query db "SELECT updated_at FROM msg_queues WHERE recipient_id = ?" (Only rId)
+
 testClosedStore :: PostgresMsgStore -> IO ()
 testClosedStore ms = do
   closeMsgStore ms
@@ -492,4 +568,19 @@ testClosedStore ms = do
     Just (Left (_ :: E.SomeException)) -> pure ()
     Just (Right (_ :: [Only Int])) -> expectationFailure "query succeeded on a closed store"
     Nothing -> expectationFailure "query waited on a closed store"
+
+testDBOperationTimeout :: PostgresMsgStore -> IO ()
+testDBOperationTimeout ms =
+  timeout 100000 (runExceptT $ withDB' "test" (queueStore ms) $ \_ -> threadDelay 500000) `shouldReturn` Nothing
+
+testReconnectCancel :: PostgresMsgStore -> IO ()
+testReconnectCancel ms = do
+  let st = dbStore $ queueStore ms
+  reconnecting <- newEmptyTMVarIO
+  let st' = st {dbConnect = atomically (putTMVar reconnecting ()) >> threadDelay maxBound >> dbConnect st}
+  a <- async $ E.try @DB.SqlError $ withTransaction st' $ \db -> DB.query_ db "SELECT 1/0" :: IO [Only Int]
+  atomically $ takeTMVar reconnecting
+  cancel a
+  (either E.fromException (const Nothing) <$> waitCatch a) `shouldReturn` Just AsyncCancelled
+  atomically (lengthTBQueue $ dbPoolConns $ dbPool st) `shouldReturn` fromIntegral (dbPoolSize st)
 #endif
