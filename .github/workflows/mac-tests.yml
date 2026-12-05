@@ -19,8 +19,9 @@ jobs:
       matrix:
         include:
           - os: macos-latest
+            nofile: "10240"
           - os: macos-26
-            nofile: "256"
+            nofile: "10240"
     steps:
       - name: Clone project
         uses: actions/checkout@v4
@@ -110,9 +111,7 @@ jobs:
             ${{ steps.store.outputs.dir }}
             dist-newstyle
           key: mac-tests-${{ matrix.os }}-${{ github.run_id }}
-          restore-keys: |
-            mac-tests-${{ matrix.os }}-47539613989-
-            mac-tests-${{ matrix.os }}-
+          restore-keys: mac-tests-${{ matrix.os }}-
 
       - name: Install OpenSSL 3.0 with Homebrew
         run: brew install openssl@3.0 2>&1 | tee "$RUNNER_TEMP/logs/21-brew-openssl.log"
@@ -140,12 +139,15 @@ jobs:
         timeout-minutes: 240
         run: |
           if [ -n "${{ matrix.nofile }}" ]; then ulimit -n "${{ matrix.nofile }}"; fi
-          export PATH="/usr/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/sqlite3"
+          ln -sf /usr/bin/sqlite3 "$RUNNER_TEMP/sqlite3/sqlite3"
+          export PATH="$RUNNER_TEMP/sqlite3:$PATH"
           unset CI
           {
             echo "ulimit -n: $(ulimit -n)"
             echo "CI=${CI:-}"
             echo "sqlite3: $(command -v sqlite3) $(sqlite3 --version)"
+            echo "openssl: $(command -v openssl) $(openssl version)"
           } 2>&1 | tee "$RUNNER_TEMP/logs/23-test.log"
           cabal test 2>&1 | tee -a "$RUNNER_TEMP/logs/23-test.log"
 
