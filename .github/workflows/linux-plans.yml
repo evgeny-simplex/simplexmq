@@ -1,0 +1,86 @@
+name: linux-plans
+
+on:
+  push:
+    branches:
+      - ep/914-linux-plans
+
+env:
+  BASE: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+
+jobs:
+  plans:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v4
+        with:
+          ref: ep/914-cabal-test
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install GHC 9.14.1 and cabal 3.16.1.0 with ghcup, as README.md states
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs" "$RUNNER_TEMP/h"
+          export GHCUP_INSTALL_BASE_PREFIX="$RUNNER_TEMP/h"
+          echo "GHCUP_INSTALL_BASE_PREFIX=$GHCUP_INSTALL_BASE_PREFIX" >> "$GITHUB_ENV"
+          export BOOTSTRAP_HASKELL_GHC_VERSION=9.14.1
+          export BOOTSTRAP_HASKELL_CABAL_VERSION=3.16.1.0
+          export BOOTSTRAP_HASKELL_INSTALL_NO_STACK=1
+          curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | BOOTSTRAP_HASKELL_NONINTERACTIVE=1 sh
+          source "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/env"
+          ghcup set ghc "$BOOTSTRAP_HASKELL_GHC_VERSION"
+          ghcup set cabal "$BOOTSTRAP_HASKELL_CABAL_VERSION"
+          echo "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin" >> "$GITHUB_PATH"
+
+      - name: Toolchain
+        run: |
+          {
+            git log --oneline -2
+            which -a ghc cabal ghcup
+            ghc --version
+            cabal --version
+            cabal path || true
+          } 2>&1 | tee "$RUNNER_TEMP/logs/01-toolchain.log"
+
+      - name: cabal update
+        run: cabal update 2>&1 | tee "$RUNNER_TEMP/logs/02-cabal-update.log"
+
+      - name: Plans of the base and of the fix
+        continue-on-error: true
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "$BASE"
+          for v in base fix; do
+            if [ "$v" = base ]; then dir="$RUNNER_TEMP/base"; else dir="$PWD"; fi
+            {
+              echo "=== $v: $(git -C "$dir" log --oneline -1)"
+              echo "=== $v: cabal test --dry-run"
+              (cd "$dir" && cabal test --dry-run --builddir=dist-plan-test) || echo "exit code $?"
+              echo "=== $v: cabal list-bin simplexmq-test"
+              (cd "$dir" && cabal list-bin simplexmq-test --builddir=dist-plan-test) || echo "exit code $?"
+              echo "=== $v: cabal build --dry-run"
+              (cd "$dir" && cabal build --dry-run --builddir=dist-plan-default) || echo "exit code $?"
+              cp "$dir/dist-plan-default/cache/plan.json" "$RUNNER_TEMP/logs/plan-$v-default.json"
+              echo "=== $v: cabal build --enable-tests --dry-run"
+              (cd "$dir" && cabal build --enable-tests --dry-run --builddir=dist-plan-tests) || echo "exit code $?"
+              cp "$dir/dist-plan-tests/cache/plan.json" "$RUNNER_TEMP/logs/plan-$v-tests.json"
+              echo "=== $v: cabal build -fserver_postgres --dry-run"
+              (cd "$dir" && cabal build -fserver_postgres --dry-run --builddir=dist-plan-pg) || echo "exit code $?"
+              cp "$dir/dist-plan-pg/cache/plan.json" "$RUNNER_TEMP/logs/plan-$v-pg.json"
+              echo "=== $v: cabal build --enable-tests -fserver_postgres --dry-run"
+              (cd "$dir" && cabal build --enable-tests -fserver_postgres --dry-run --builddir=dist-plan-pg-tests) || echo "exit code $?"
+              cp "$dir/dist-plan-pg-tests/cache/plan.json" "$RUNNER_TEMP/logs/plan-$v-pg-tests.json"
+            } 2>&1 | tee "$RUNNER_TEMP/logs/10-plans-$v.log"
+          done
+
+      - name: Upload plan logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plans-${{ matrix.os }}
+          path: ${{ runner.temp }}/logs
