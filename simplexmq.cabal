@@ -370,6 +370,7 @@ library
       cbits/sha512.c
       cbits/simplex_sntrup761.c
       tests/cbits/sntrup761.c
+      tests/cbits/random_timing.c
       cbits/simplex_libntruprime.c
       cbits/simplex_libntruprime/core_inv3sntrup761.c
       cbits/simplex_libntruprime/core_invsntrup761.c

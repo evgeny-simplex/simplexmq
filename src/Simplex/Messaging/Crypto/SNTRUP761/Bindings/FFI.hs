@@ -10,6 +10,9 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings.FFI
     c_simplex_libntruprime_keypair,
     c_simplex_libntruprime_enc,
     c_simplex_libntruprime_dec,
+    c_previous_keypair_random,
+    c_previous_enc_random,
+    c_ignore_random,
   ) where
 
 import Foreign
@@ -42,3 +45,12 @@ foreign import ccall "simplex_libntruprime_enc"
 
 foreign import ccall "simplex_libntruprime_dec"
   c_simplex_libntruprime_dec :: Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO ()
+
+foreign import ccall "simplex_previous_keypair_random"
+  c_previous_keypair_random :: Ptr RNGContext -> FunPtr RNGFunc -> IO ()
+
+foreign import ccall "simplex_previous_enc_random"
+  c_previous_enc_random :: Ptr RNGContext -> FunPtr RNGFunc -> IO ()
+
+foreign import ccall "simplex_ignore_random"
+  c_ignore_random :: Ptr Word8 -> IO ()

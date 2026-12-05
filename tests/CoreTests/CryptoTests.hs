@@ -62,6 +62,7 @@ import System.Timeout (timeout)
 import Test.Hspec hiding (fit, it)
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck hiding (Large)
+import Text.Printf (printf)
 import Util
 
 cryptoTests :: Spec
@@ -149,6 +150,7 @@ cryptoTests = do
     it "should derive the implicit rejection keys of the previous implementation and libntruprime" testSNTRUP761ImplementationRejectionKeys
     it "should generate equal keys and ciphertexts in concurrent threads" testSNTRUP761ConcurrentThreads
     it "should time key pairs, encapsulations and decapsulations of each implementation" testSNTRUP761Times
+    it "should time the randomness of the bindings without KEM" testSNTRUP761RandomTimes
   describe "BBS+" $ do
     it "should sign and verify" testBBSSignVerify
     it "should derive public key from secret key" testBBSPublicKeyDerivation
@@ -570,6 +572,16 @@ testSNTRUP761Times = do
   times <- sntrup761Times drg 1
   map implementation times `shouldBe` ["previous", "OpenSSH, used for messages", "libntruprime"]
   times `shouldSatisfy` all ((> 0) . totalMs)
+
+testSNTRUP761RandomTimes :: IO ()
+testSNTRUP761RandomTimes = do
+  drg <- C.newRandom
+  times <- (<>) <$> sntrup761Times drg rounds <*> sntrup761RandomTimes drg rounds
+  forM_ times $ \t ->
+    printf "sntrup761 | %d rounds | %s | key pair %.4f ms | encapsulation %.4f ms | decapsulation %.4f ms | total %.4f ms\n" rounds (T.unpack $ implementation t) (keyPairMs t) (encapsulationMs t) (decapsulationMs t) (totalMs t)
+  map implementation times `shouldBe` ["previous", "OpenSSH, used for messages", "libntruprime", "previous, randomness callbacks without KEM", "OpenSSH and libntruprime, randomness buffer without KEM"]
+  where
+    rounds = 1000 :: Int
 
 randomBytes :: Int -> Gen B.ByteString
 randomBytes n = B.pack <$> vectorOf n (choose ('\0', '\255'))

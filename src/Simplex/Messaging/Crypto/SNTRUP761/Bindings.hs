@@ -26,6 +26,7 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
     bufferDec,
     KEMTimes (..),
     sntrup761Times,
+    sntrup761RandomTimes,
   ) where
 
 import Control.Concurrent (MVar, newMVar, withMVar)
@@ -189,17 +190,32 @@ sntrup761Times drg rounds =
   where
     random = drgRandom drg
     kemTimes implementation keypair enc dec = do
-      (keyPairMs, (pk, sk)) <- timed keypair
-      (encapsulationMs, (c, _)) <- timed $ enc pk
-      (decapsulationMs, _) <- timed $ dec c sk
+      (keyPairMs, (pk, sk)) <- timed rounds keypair
+      (encapsulationMs, (c, _)) <- timed rounds $ enc pk
+      (decapsulationMs, _) <- timed rounds $ dec c sk
       pure KEMTimes {implementation, keyPairMs, encapsulationMs, decapsulationMs, totalMs = keyPairMs + encapsulationMs + decapsulationMs}
-    timed :: IO a -> IO (Double, a)
-    timed action = do
-      r <- action
-      start <- getMonotonicTimeNSec
-      replicateM_ rounds action
-      end <- getMonotonicTimeNSec
-      pure (fromIntegral (end - start) / 1e6 / fromIntegral rounds, r)
+
+sntrup761RandomTimes :: TVar ChaChaDRG -> Int -> IO [KEMTimes]
+sntrup761RandomTimes drg rounds =
+  sequence
+    [ randomTimes "previous, randomness callbacks without KEM" (previousRandom c_previous_keypair_random) (previousRandom c_previous_enc_random),
+      randomTimes "OpenSSH and libntruprime, randomness buffer without KEM" (bufferRandom c_SNTRUP761_KEYPAIR_RANDOM_SIZE) (bufferRandom c_SNTRUP761_ENC_RANDOM_SIZE)
+    ]
+  where
+    previousRandom randomCalls = withDRG drg $ \cxtPtr -> randomCalls cxtPtr rngFuncPtr
+    bufferRandom n = withRandom (drgRandom drg) n c_ignore_random
+    randomTimes implementation keypair enc = do
+      (keyPairMs, _) <- timed rounds keypair
+      (encapsulationMs, _) <- timed rounds enc
+      pure KEMTimes {implementation, keyPairMs, encapsulationMs, decapsulationMs = 0, totalMs = keyPairMs + encapsulationMs}
+
+timed :: Int -> IO a -> IO (Double, a)
+timed rounds action = do
+  r <- action
+  start <- getMonotonicTimeNSec
+  replicateM_ rounds action
+  end <- getMonotonicTimeNSec
+  pure (fromIntegral (end - start) / 1e6 / fromIntegral rounds, r)
 
 parseKey :: BA.ByteArrayAccess bs => (bs -> key) -> String -> Int -> bs -> Either String key
 parseKey kCon name expected s
