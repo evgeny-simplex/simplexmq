@@ -2,6 +2,7 @@
 {-# LANGUAGE MonadComprehensions #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# OPTIONS_GHC -O2 #-}
 
 module Simplex.Messaging.Util
   ( AnyError (..),

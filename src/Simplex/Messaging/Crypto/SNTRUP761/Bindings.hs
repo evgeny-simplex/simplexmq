@@ -4,6 +4,7 @@
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# OPTIONS_GHC -O2 #-}
 
 module Simplex.Messaging.Crypto.SNTRUP761.Bindings
   ( KEMPublicKey,

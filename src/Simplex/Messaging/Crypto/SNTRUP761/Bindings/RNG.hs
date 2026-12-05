@@ -1,3 +1,5 @@
+{-# OPTIONS_GHC -O2 #-}
+
 module Simplex.Messaging.Crypto.SNTRUP761.Bindings.RNG
   ( withDRG,
     rngFuncPtr,
