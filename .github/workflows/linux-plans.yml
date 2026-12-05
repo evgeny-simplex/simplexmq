@@ -51,13 +51,18 @@ jobs:
       - name: cabal update
         run: cabal update 2>&1 | tee "$RUNNER_TEMP/logs/02-cabal-update.log"
 
-      - name: Plans of the base and of the fix
+      - name: Plans of the base, of the fix and of their variants
         continue-on-error: true
         run: |
           git worktree add "$RUNNER_TEMP/base" "$BASE"
-          for v in base fix; do
-            if [ "$v" = base ]; then dir="$RUNNER_TEMP/base"; else dir="$PWD"; fi
+          git worktree add "$RUNNER_TEMP/fix-logger" HEAD
+          printf '\nconstraints: simple-logger ==0.1.1\n' >> "$RUNNER_TEMP/fix-logger/cabal.project"
+          git worktree add "$RUNNER_TEMP/base-qc-newer" "$BASE"
+          printf '\nallow-newer: simplexmq:QuickCheck\n' >> "$RUNNER_TEMP/base-qc-newer/cabal.project"
+          for v in base fix fix-logger base-qc-newer; do
+            if [ "$v" = fix ]; then dir="$PWD"; else dir="$RUNNER_TEMP/$v"; fi
             {
+              git -C "$dir" diff
               echo "=== $v: $(git -C "$dir" log --oneline -1)"
               echo "=== $v: cabal test --dry-run"
               (cd "$dir" && cabal test --dry-run --builddir=dist-plan-test) || echo "exit code $?"
