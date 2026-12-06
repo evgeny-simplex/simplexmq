@@ -59,7 +59,7 @@ import Data.Bifunctor (first)
 import Data.Default (def)
 import Data.IntMap.Strict (IntMap)
 import qualified Data.IntMap.Strict as IM
-import Data.List (find)
+import Data.List (find, group, sort)
 import Data.Maybe (fromJust, fromMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -69,6 +69,11 @@ import Data.X509.File (PEMError (..))
 import Data.X509.Validation (Fingerprint (..))
 import qualified Data.X509.Validation as XV
 import Foreign.C.Error
+import Foreign.C.Types (CInt (..), CShort, CULong (..))
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Ptr (Ptr)
+import Foreign.Storable (peekByteOff, pokeByteOff)
+import qualified GHC.Conc as Conc
 import GHC.IO.Exception (IOException, ioe_errno)
 import Network.Socket
 import qualified Network.TLS as T
@@ -231,6 +236,11 @@ runTCPServerSocket :: SocketState -> TMVar Bool -> IO Socket -> (Socket -> IO ()
 runTCPServerSocket (accepted, gracefullyClosed, clients) started getSocket server =
   E.bracket getSocket (closeServer started clients) $ \sock -> do
     name <- show <$> getSocketName sock
+    acceptTid <- myThreadId
+    handlers <- newTVarIO []
+    n <- Conc.getNumCapabilities
+    (acap, _) <- Conc.threadCapability acceptTid
+    _ <- Conc.forkOn ((acap + 1) `mod` max 1 n) $ dbgWatch name sock acceptTid handlers
     forever . E.bracketOnError (dbg ("S accept call " <> name) >> safeAccept sock) (close . fst) $ \(conn, peer) -> do
       cId <- atomically $ stateTVar' accepted $ \cId -> let cId' = cId + 1 in (cId', cId')
       dbg $ "S accepted " <> name <> " peer " <> show peer <> " n " <> show cId
@@ -239,8 +249,42 @@ runTCPServerSocket (accepted, gracefullyClosed, clients) started getSocket serve
             atomically $ writeTVar closed True >> modifyTVar' clients (IM.delete cId)
             gracefulClose conn 5000 `catchAll_` pure () -- catchAll_ is needed here in case the connection was closed earlier
             atomically $ modifyTVar' gracefullyClosed (+ 1)
-      tId <- mkWeakThreadId =<< server conn `forkFinally` closeConn
+      t <- server conn `forkFinally` closeConn
+      fd <- unsafeFdSocket conn
+      atomically $ modifyTVar' handlers ((t, fd) :)
+      tId <- mkWeakThreadId t
       atomically $ unlessM (readTVar closed) $ modifyTVar' clients $ IM.insert cId tId
+
+foreign import ccall unsafe "poll" c_poll :: Ptr () -> CULong -> CInt -> IO CInt
+
+fdReadable :: CInt -> IO Bool
+fdReadable fd = allocaBytes 8 $ \p -> do
+  pokeByteOff p 0 fd
+  pokeByteOff p 4 (1 :: CShort)
+  pokeByteOff p 6 (0 :: CShort)
+  r <- c_poll p 1 0
+  revents <- peekByteOff p 6 :: IO CShort
+  pure $ r > 0 && revents /= 0
+
+dbgWatch :: String -> Socket -> ThreadId -> TVar [(ThreadId, CInt)] -> IO ()
+dbgWatch name sock acceptTid handlers = loop
+  where
+    loop = do
+      threadDelay 1000000
+      lfd <- unsafeFdSocket sock
+      when (lfd >= 0) $ do
+        lr <- fdReadable lfd
+        st <- Conc.threadStatus acceptTid
+        (cap, _) <- Conc.threadCapability acceptTid
+        hs <- readTVarIO handlers
+        hst <- forM hs $ \(t, fd) -> do
+          s <- Conc.threadStatus t
+          (c, _) <- Conc.threadCapability t
+          r <- if fd >= 0 then fdReadable fd else pure False
+          pure (show s, c, r)
+        let summary = [(k, length g) | g@(k : _) <- group (sort hst)]
+        dbg $ "W " <> name <> " listen readable " <> show lr <> " accept thread " <> show st <> " cap " <> show cap <> " handlers (status, cap, readable): " <> show summary
+        loop
 
 -- | Recover from errors in `accept` whenever it is safe.
 -- Some errors are safe to ignore, while blindly restaring `accept` may trigger a busy loop.
