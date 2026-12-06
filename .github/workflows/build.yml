@@ -529,7 +529,7 @@ jobs:
   build-reduced:
     name: "ubuntu-${{ matrix.os }}-${{ matrix.arch }}, GHC: ${{ matrix.ghc }}${{ matrix.client_postgres && ', PostgreSQL agent store' || '' }}"
     needs: maybe-release
-    if: false
+    if: needs.maybe-release.outputs.reduced == 'true'
     permissions:
       contents: write
       packages: write
