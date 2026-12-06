@@ -671,7 +671,7 @@ jobs:
           echo "default soft $(ulimit -Sn) hard $(ulimit -Hn)"
           launchctl limit maxfiles
           sysctl kern.maxfilesperproc kern.maxfiles hw.ncpu
-          ulimit -n 256
+          ulimit -Sn 256
           echo "test soft $(ulimit -Sn) hard $(ulimit -Hn)"
           scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)" --skip "/XRCP/Multicast discovery/should find paired host and connect/"
 
