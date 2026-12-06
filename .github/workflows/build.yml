@@ -529,7 +529,7 @@ jobs:
   build-reduced:
     name: "ubuntu-${{ matrix.os }}-${{ matrix.arch }}, GHC: ${{ matrix.ghc }}${{ matrix.client_postgres && ', PostgreSQL agent store' || '' }}"
     needs: maybe-release
-    if: needs.maybe-release.outputs.reduced == 'true'
+    if: false
     permissions:
       contents: write
       packages: write
@@ -668,7 +668,11 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.draft == true && github.event.pull_request.body || '' }}
           ATTEMPTS: ${{ (github.ref == 'refs/heads/stable' || startsWith(github.ref, 'refs/tags/v')) && 3 || 1 }}
         run: |
-          ulimit -n 10240
+          echo "default soft $(ulimit -Sn) hard $(ulimit -Hn)"
+          launchctl limit maxfiles
+          sysctl kern.maxfilesperproc kern.maxfiles hw.ncpu
+          ulimit -n 256
+          echo "test soft $(ulimit -Sn) hard $(ulimit -Hn)"
           scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)" --skip "/XRCP/Multicast discovery/should find paired host and connect/"
 
 # =============================

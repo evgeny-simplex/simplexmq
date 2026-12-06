@@ -43,6 +43,10 @@ import XFTPServerTests (xftpServerTests)
 import WebTests (webTests)
 import XFTPWebTests (xftpWebTests)
 
+#if !defined(mingw32_HOST_OS)
+import System.Posix.Resource (Resource (..), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
+#endif
+
 #if defined(dbPostgres)
 import Fixtures
 import Simplex.Messaging.Agent.Store.Postgres.Migrations.App
@@ -71,6 +75,9 @@ logCfg = LogConfig {lc_file = Nothing, lc_stderr = True}
 
 main :: IO ()
 main = do
+#if !defined(mingw32_HOST_OS)
+  raiseOpenFilesLimit
+#endif
   setLogLevel testLogLevel
   withGlobalLogging logCfg $ do
     setEnv "APNS_KEY_ID" "H82WD9K9AQ"
@@ -203,6 +210,18 @@ main = do
 #else
           after_ (listDirectory tmpDir >>= mapM_ (removeFileIfExists . (tmpDir </>))) $
             describe "Agent SQLite schema dump" schemaDumpTest
+#endif
+
+#if !defined(mingw32_HOST_OS)
+raiseOpenFilesLimit :: IO ()
+raiseOpenFilesLimit = do
+  ResourceLimits soft hard <- getResourceLimit ResourceOpenFiles
+  let soft' = case hard of
+        ResourceLimit n -> min n 10240
+        _ -> 10240
+  case soft of
+    ResourceLimit n | n < soft' -> setResourceLimit ResourceOpenFiles $ ResourceLimits (ResourceLimit soft') hard
+    _ -> pure ()
 #endif
 
 hspecInTmpDir :: Spec -> IO ()

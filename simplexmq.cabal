@@ -695,3 +695,6 @@ test-suite simplexmq-test
   if flag(client_postgres) || flag(server_postgres)
     build-depends:
         postgresql-simple ==0.7.*
+  if !os(windows)
+    build-depends:
+        unix
