@@ -460,7 +460,7 @@ jobs:
           TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.tests || '' }}
           PR_BODY: ${{ github.event.pull_request.draft == true && github.event.pull_request.body || '' }}
           ATTEMPTS: ${{ (github.ref == 'refs/heads/stable' || startsWith(github.ref, 'refs/tags/v')) && 3 || 1 }}
-        run: scripts/ci/run-tests.sh ./simplexmq-test
+        run: scripts/ci/run-tests.sh ./simplexmq-test +RTS -N12 -RTS
 
       - name: Test with PostgreSQL agent store
         if: ${{ !cancelled() && steps.build-client-postgres.outcome == 'success' }}
@@ -669,7 +669,7 @@ jobs:
           ATTEMPTS: ${{ (github.ref == 'refs/heads/stable' || startsWith(github.ref, 'refs/tags/v')) && 3 || 1 }}
         run: |
           ulimit -n 10240
-          scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)"
+          scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test --ghc-options=-O0)" +RTS -N12 -RTS
 
 # =============================
 #      Resolver test job
