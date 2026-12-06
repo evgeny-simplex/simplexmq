@@ -143,7 +143,7 @@ import Simplex.Messaging.Server.Information
 import Simplex.Messaging.SystemTime (SystemSeconds)
 import Simplex.Messaging.Transport.Buffer
 import Simplex.Messaging.Transport.Shared
-import Simplex.Messaging.Util (bshow, catchOwn', liftEitherWith, stateTVar', (<$$>))
+import Simplex.Messaging.Util (bshow, catchOwn', dbg, liftEitherWith, stateTVar', (<$$>))
 import Simplex.Messaging.Version
 import Simplex.Messaging.Version.Internal
 import System.IO.Error (isEOFError)
@@ -351,9 +351,13 @@ data TLS (p :: TransportPeer) = TLS
 type ALPN = ByteString
 
 connectTLS :: T.TLSParams p => Maybe HostName -> TransportConfig -> p -> Socket -> IO T.Context
-connectTLS host_ TransportConfig {logTLSErrors} params sock =
-  E.bracketOnError (T.contextNew sock params) closeTLS $ \ctx ->
-    logHandshakeErrors (T.handshake ctx) $> ctx
+connectTLS host_ TransportConfig {logTLSErrors} params sock = do
+  dbg $ "TLS contextNew start" <> host
+  E.bracketOnError (T.contextNew sock params <* dbg ("TLS contextNew done" <> host)) closeTLS $ \ctx -> do
+    dbg $ "TLS handshake start" <> host
+    logHandshakeErrors (T.handshake ctx) `E.onException` dbg ("TLS handshake error" <> host)
+    dbg $ "TLS handshake done" <> host
+    pure ctx
   where
     logHandshakeErrors = if logTLSErrors then (`catchOwn'` logThrow) else id
     logThrow e = putStrLn ("TLS error" <> host <> ": " <> show e) >> E.throwIO e

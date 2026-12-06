@@ -103,15 +103,23 @@ import Foreign.ForeignPtr (withForeignPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
 import GHC.Conc (labelThread, myThreadId, threadDelay)
 import System.Directory (renameFile)
-import System.IO (stderr)
-import UnliftIO hiding (atomicModifyIORef', stderr)
+import qualified System.IO as IO
+import System.IO.Unsafe (unsafePerformIO)
+import UnliftIO hiding (atomicModifyIORef')
 import qualified UnliftIO.Exception as UE
+
+dbgHandle :: IO.Handle
+dbgHandle = unsafePerformIO $ do
+  h <- IO.openFile "/tmp/simplexmq-dbg.log" IO.AppendMode
+  IO.hSetBuffering h IO.NoBuffering
+  pure h
+{-# NOINLINE dbgHandle #-}
 
 dbg :: String -> IO ()
 dbg s = do
   t <- getMonotonicTime
   tid <- myThreadId
-  B.hPutStr stderr $ B.pack $ "DBG " <> show t <> " " <> show tid <> " " <> s <> "\n"
+  B.hPutStr dbgHandle $ B.pack $ "DBG " <> show t <> " " <> show tid <> " " <> s <> "\n"
 
 raceAny_ :: MonadUnliftIO m => [m a] -> m ()
 raceAny_ = r []

@@ -231,7 +231,7 @@ runTCPServerSocket :: SocketState -> TMVar Bool -> IO Socket -> (Socket -> IO ()
 runTCPServerSocket (accepted, gracefullyClosed, clients) started getSocket server =
   E.bracket getSocket (closeServer started clients) $ \sock -> do
     name <- show <$> getSocketName sock
-    forever . E.bracketOnError (safeAccept sock) (close . fst) $ \(conn, peer) -> do
+    forever . E.bracketOnError (dbg ("S accept call " <> name) >> safeAccept sock) (close . fst) $ \(conn, peer) -> do
       cId <- atomically $ stateTVar' accepted $ \cId -> let cId' = cId + 1 in (cId', cId')
       dbg $ "S accepted " <> name <> " peer " <> show peer <> " n " <> show cId
       closed <- newTVarIO False
