@@ -111,6 +111,7 @@ smpProxyTests = do
         it "1x1000" $ twoServersFirstProxy $ deliver 1000
         it "5x200" $ twoServersFirstProxy $ 5 `inParrallel` deliver 200
         it "10x100" $ twoServersFirstProxy $ 10 `inParrallel` deliver 100
+        it "500x20" $ twoServersFirstProxy $ 500 `inParrallel` deliver 20
       describe "stress test - no host" $ do
         it "1x1000, no delay" $ oneServer $ proxyConnectDeadRelay 1000 0 srv1
         xit "1x1000, 100ms" $ oneServer $ proxyConnectDeadRelay 1000 100000 srv1
@@ -125,7 +126,6 @@ smpProxyTests = do
         it "100x100 N4 C2" $ twoServersFirstProxy $ withNumCapabilities 4 $ 100 `inParrallel` deliver 100
         it "100x100 N4 C16" $ twoServersMoreConc $ withNumCapabilities 4 $ 100 `inParrallel` deliver 100
         it "100x100 N" $ twoServersFirstProxy $ withNCPUCapabilities $ 100 `inParrallel` deliver 100
-        it "500x20" $ twoServersFirstProxy $ 500 `inParrallel` deliver 20
     describe "agent API" $ do
       describe "one server" $ do
         it "always via proxy" $ oneServer $
