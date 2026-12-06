@@ -74,7 +74,7 @@ import Network.Socket
 import qualified Network.TLS as T
 import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.Shared
-import Simplex.Messaging.Util (catchAll_, labelMyThread, stateTVar', tshow, unlessM)
+import Simplex.Messaging.Util (catchAll_, dbg, labelMyThread, stateTVar', tshow, unlessM)
 import System.Exit (exitFailure)
 import System.IO.Error (tryIOError)
 import System.Mem.Weak (Weak, deRefWeak)
@@ -213,10 +213,12 @@ runTransportServerSocketState_ ss started getSocket threadLabel tlsSetupTimeout 
   labelMyThread $ "transport server for " <> threadLabel
   runTCPServerSocket ss started getSocket $ \conn -> do
     labelMyThread $ threadLabel <> "/setup"
+    peer <- (show <$> getPeerName conn) `E.catch` \(e :: E.SomeException) -> pure (show e)
+    dbg $ "S tls start peer " <> peer
     E.bracket
-      (timeout tlsSetupTimeout (setupTLS conn) >>= maybe (fail "tls setup timeout") pure)
+      ((timeout tlsSetupTimeout (setupTLS conn) >>= maybe (fail "tls setup timeout") pure) `E.onException` dbg ("S tls error peer " <> peer))
       (closeConnection . snd)
-      (server conn)
+      (\h -> dbg ("S tls done peer " <> peer) >> server conn h)
 
 -- | Run TCP server without TLS
 runLocalTCPServer :: TMVar Bool -> ServiceName -> (Socket -> IO ()) -> IO ()
@@ -227,9 +229,11 @@ runLocalTCPServer started port server = do
 -- | Wrap socket provider in a TCP server bracket.
 runTCPServerSocket :: SocketState -> TMVar Bool -> IO Socket -> (Socket -> IO ()) -> IO ()
 runTCPServerSocket (accepted, gracefullyClosed, clients) started getSocket server =
-  E.bracket getSocket (closeServer started clients) $ \sock ->
-    forever . E.bracketOnError (safeAccept sock) (close . fst) $ \(conn, _peer) -> do
+  E.bracket getSocket (closeServer started clients) $ \sock -> do
+    name <- show <$> getSocketName sock
+    forever . E.bracketOnError (safeAccept sock) (close . fst) $ \(conn, peer) -> do
       cId <- atomically $ stateTVar' accepted $ \cId -> let cId' = cId + 1 in (cId', cId')
+      dbg $ "S accepted " <> name <> " peer " <> show peer <> " n " <> show cId
       closed <- newTVarIO False
       let closeConn _ = do
             atomically $ writeTVar closed True >> modifyTVar' clients (IM.delete cId)

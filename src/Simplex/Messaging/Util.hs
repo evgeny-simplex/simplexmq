@@ -67,6 +67,7 @@ module Simplex.Messaging.Util
     decodeJSON,
     traverseWithKey_,
     writeFileAtomic,
+    dbg,
   ) where
 
 import Control.Exception (AllocationLimitExceeded (..), AsyncException (..))
@@ -100,10 +101,18 @@ import Data.Tuple (swap)
 import Data.Word (Word8)
 import Foreign.ForeignPtr (withForeignPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff)
+import GHC.Clock (getMonotonicTime)
 import GHC.Conc (labelThread, myThreadId, threadDelay)
 import System.Directory (renameFile)
-import UnliftIO hiding (atomicModifyIORef')
+import System.IO (stderr)
+import UnliftIO hiding (atomicModifyIORef', stderr)
 import qualified UnliftIO.Exception as UE
+
+dbg :: String -> IO ()
+dbg s = do
+  t <- getMonotonicTime
+  tid <- myThreadId
+  B.hPutStr stderr $ B.pack $ "DBG " <> show t <> " " <> show tid <> " " <> s <> "\n"
 
 raceAny_ :: MonadUnliftIO m => [m a] -> m ()
 raceAny_ = r []

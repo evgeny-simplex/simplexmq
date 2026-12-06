@@ -722,6 +722,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
 
     runClient :: Transport c => X.CertificateChain -> C.APrivateSignKey -> TProxy c 'TServer -> c 'TServer -> M s ()
     runClient srvCert srvSignKey tp h = do
+      liftIO $ dbg "S runClient start"
       ms <- asks msgStore
       srv <- asks server
       g <- asks random
@@ -731,9 +732,11 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
       ServerConfig {smpServerVRange, smpHandshakeTimeout, information} <- asks config
       let serverInfo = LB.toStrict . J.encode <$> information
       labelMyThread $ "smp handshake for " <> transportName tp
+      liftIO $ dbg "S smp handshake start"
       liftIO (timeout smpHandshakeTimeout . runExceptT $ smpServerHandshake srvCert srvSignKey h ks kh smpServerVRange serverInfo $ getClientService ms g idSize) >>= \case
-        Just (Right th) -> runClientTransport (processSubs srv) th
-        _ -> pure ()
+        Just (Right th) -> liftIO (dbg "S smp handshake done") >> runClientTransport (processSubs srv) th
+        Just (Left e) -> liftIO $ dbg $ "S smp handshake error " <> show e
+        Nothing -> liftIO $ dbg "S smp handshake timeout"
       where
         processSubs srv = (processClientSub srv subscribers subscriptions serviceSubsCount (Just cancelSub), processClientSub srv ntfSubscribers ntfSubscriptions ntfServiceSubsCount Nothing)
 

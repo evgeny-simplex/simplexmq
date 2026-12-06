@@ -629,11 +629,12 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
           `forkFinally` \r ->
             let err = either toNetworkError (const NEFailedError) r
              in void $ atomically $ tryPutTMVar cVar $ Left $ PCENetworkError err
+      dbg $ "C getProtocolClient start " <> show useHost <> ":" <> port' <> " forked " <> show tId
       c_ <- restore (netTimeoutInt tcpConnectTimeout nm `timeout` atomically (takeTMVar cVar)) `E.onException` killThread tId
       case c_ of
-        Just (Right c') -> mkWeakThreadId tId >>= \tId' -> pure $ Right c' {action = Just tId'}
-        Just (Left e) -> pure $ Left e
-        Nothing -> killThread tId $> Left (PCENetworkError NETimeoutError)
+        Just (Right c') -> dbg ("C getProtocolClient ok forked " <> show tId) >> mkWeakThreadId tId >>= \tId' -> pure $ Right c' {action = Just tId'}
+        Just (Left e) -> dbg ("C getProtocolClient error forked " <> show tId <> " " <> show e) $> Left e
+        Nothing -> dbg ("C getProtocolClient timeout forked " <> show tId) >> killThread tId $> Left (PCENetworkError NETimeoutError)
 
     useTransport :: (ServiceName, ATransport 'TClient)
     useTransport = case port srv of
@@ -651,9 +652,11 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
     client _ c cVar h = do
       ks <- if agreeSecret then Just <$> atomically (C.generateKeyPair g) else pure Nothing
       serviceKeys_ <- mapM (\creds -> (creds,) <$> atomically (C.generateKeyPair g)) serviceCredentials
+      dbg "C smp handshake start"
       runExceptT (protocolClientHandshake @v @err @msg h ks (keyHash srv) serverVRange proxyServer serviceKeys_) >>= \case
-        Left e -> atomically . putTMVar cVar . Left $ PCETransportError e
+        Left e -> dbg ("C smp handshake error " <> show e) >> atomically (putTMVar cVar . Left $ PCETransportError e)
         Right th@THandle {params} -> do
+          dbg "C smp handshake done"
           sessionTs <- getCurrentTime
           let c' = ProtocolClient {action = Nothing, client_ = c, thParams = params, sessionTs}
           atomically $ writeTVar (lastReceived c) sessionTs

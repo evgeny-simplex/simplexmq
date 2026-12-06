@@ -60,7 +60,7 @@ import Simplex.Messaging.Parsers (parseAll, parseString)
 import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.KeepAlive
 import Simplex.Messaging.Transport.Shared
-import Simplex.Messaging.Util (bshow, catchAll_, catchOwn, tshow, (<$?>))
+import Simplex.Messaging.Util (bshow, catchAll_, catchOwn, dbg, tshow, (<$?>))
 import System.IO.Error
 import Text.Read (readMaybe)
 import UnliftIO.Exception (IOException)
@@ -178,7 +178,9 @@ runTLSTransportClient tlsParams caStore_ cfg@TransportClientConfig {socksProxy, 
     mapM_ (setSocketKeepAlive sock) tcpKeepAlive `catchOwn` \e -> logError ("Error setting TCP keep-alive " <> tshow e)
     let tCfg = clientTransportConfig cfg
     -- No TLS timeout to avoid failing connections via SOCKS
-    tls <- set CHContext $ connectTLS (Just hostName) tCfg clientParams sock
+    dbg $ "C tls start " <> hostName <> ":" <> port
+    tls <- set CHContext (connectTLS (Just hostName) tCfg clientParams sock) `E.onException` dbg ("C tls error " <> hostName <> ":" <> port)
+    dbg $ "C tls done " <> hostName <> ":" <> port
     chain <- takePeerCertChain serverCert
     sent <- readIORef clientCredsSent
     client =<< set CHTransport (getTransportConnection tCfg sent chain tls)
@@ -201,21 +203,30 @@ connectTCPClient host port = withSocketsDo $ resolve >>= tryOpen err
     err = mkIOError NoSuchThing "no address" Nothing Nothing
 
     resolve :: IO [AddrInfo]
-    resolve =
+    resolve = do
       let hints = defaultHints {addrSocketType = Stream}
-       in getAddrInfo (Just hints) (Just host) (Just port)
+      dbg $ "C resolve " <> host <> ":" <> port
+      as <- getAddrInfo (Just hints) (Just host) (Just port) `E.onException` dbg ("C resolve error " <> host <> ":" <> port)
+      dbg $ "C resolved " <> host <> ":" <> port <> " " <> show (map addrAddress as)
+      pure as
 
     tryOpen :: IOException -> [AddrInfo] -> IO Socket
     tryOpen e [] = E.throwIO e
     tryOpen _ (addr : as) =
-      E.try (open addr) >>= either (`tryOpen` as) pure
+      E.try (open addr) >>= either (\e -> dbg ("C connect error " <> show (addrAddress addr) <> " " <> show e) >> tryOpen e as) pure
 
     open :: AddrInfo -> IO Socket
     open addr =
       E.bracketOnError
         (socket (addrFamily addr) (addrSocketType addr) (addrProtocol addr))
         close
-        (\sock -> connect sock (addrAddress addr) $> sock)
+        ( \sock -> do
+            dbg $ "C connect " <> show (addrAddress addr)
+            connect sock (addrAddress addr) `E.onException` dbg ("C connect interrupted " <> show (addrAddress addr))
+            local <- getSocketName sock
+            dbg $ "C connected " <> show (addrAddress addr) <> " local " <> show local
+            pure sock
+        )
 
 defaultSMPPort :: PortNumber
 defaultSMPPort = 5223
