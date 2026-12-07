@@ -15,37 +15,58 @@ env:
 
 jobs:
   build:
-    name: GHC ${{ matrix.ghc }}, runner ${{ matrix.runner }}, ${{ matrix.fs }}
-    runs-on: ubuntu-24.04
+    name: ubuntu-${{ matrix.os }}-${{ matrix.arch }}, runner ${{ matrix.runner }}, ${{ matrix.fs }}
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         include:
-          - ghc: 9.14.1
-            ref: 5ffc73cbf2368f6848c0ef3832924c24517def92
+          - os: "22.04"
+            arch: x86-64
+            image: ubuntu-22.04
             runner: 1
             fs: seed A
-          - ghc: 9.14.1
-            ref: 5ffc73cbf2368f6848c0ef3832924c24517def92
+          - os: "22.04"
+            arch: x86-64
+            image: ubuntu-22.04
             runner: 2
             fs: seed B
-          - ghc: 9.14.1
-            ref: 5ffc73cbf2368f6848c0ef3832924c24517def92
+          - os: "24.04"
+            arch: aarch64
+            image: ubuntu-24.04-arm
             runner: 3
-            fs: runner disk
+            fs: seed A
+          - os: "24.04"
+            arch: aarch64
+            image: ubuntu-24.04-arm
+            runner: 4
+            fs: seed B
+          - os: "22.04"
+            arch: aarch64
+            image: ubuntu-22.04-arm
+            runner: 5
+            fs: seed A
+          - os: "22.04"
+            arch: aarch64
+            image: ubuntu-22.04-arm
+            runner: 6
+            fs: seed B
     env:
-      os: 24.04
+      ref: 45c083038b93d4daa674cf0b7d5eefddeef059c5
+      os: ${{ matrix.os }}
+      suffix: ubuntu-${{ matrix.os == '22.04' && '22_04' || '24_04' }}-${{ matrix.arch }}
       w: ${{ github.workspace }}/w
     steps:
       - name: Show runner
         run: |
           lsb_release -ds
-          uname -r
+          uname -mr
           nproc
           df -h /
           docker version --format '{{.Server.Version}}'
           docker info --format '{{.Driver}} {{.DockerRootDir}}'
+          systemctl list-units --all 'docker*' 'containerd*' --no-pager
           root_dev=$(readlink -f /dev/disk/by-label/cloudimg-rootfs || findmnt -n -o SOURCE /)
           echo "root device: $root_dev"
           sudo tune2fs -l "$root_dev" | grep -iE 'hash seed|directory hash|filesystem flags' || true
@@ -79,7 +100,7 @@ jobs:
         uses: actions/checkout@v3
         with:
           repository: evgeny-simplex/simplexmq
-          ref: ${{ matrix.ref }}
+          ref: ${{ env.ref }}
           path: w/src
           submodules: recursive
 
@@ -95,7 +116,7 @@ jobs:
           tags: build/${{ env.os }}:latest
           build-args: |
             TAG=${{ env.os }}
-            GHC=${{ matrix.ghc }}
+            GHC=9.14.1
 
       - name: Start container
         run: |
@@ -132,7 +153,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           for i in smp-server xftp-server; do
-            docker cp builder:/out/$i "$RUNNER_TEMP/out/$i-postgres-ubuntu-24_04-x86-64"
+            docker cp builder:/out/$i "$RUNNER_TEMP/out/$i-postgres-$suffix"
           done
 
       - name: Build everything else (standard)
@@ -153,10 +174,11 @@ jobs:
         run: |
           docker cp builder:/out "$RUNNER_TEMP/bins"
           for i in smp-server xftp-server ntf-server xftp; do
-            mv "$RUNNER_TEMP/bins/$i" "$RUNNER_TEMP/out/$i-ubuntu-24_04-x86-64"
+            mv "$RUNNER_TEMP/bins/$i" "$RUNNER_TEMP/out/$i-$suffix"
           done
           cd "$RUNNER_TEMP/out"
-          sha256sum *-x86-64 | tee sha256.txt
+          echo "$suffix" > config.txt
+          sha256sum *-"$suffix" | tee sha256.txt
 
       - name: Record package databases
         shell: docker exec -t builder sh -eu {0}
@@ -168,11 +190,11 @@ jobs:
           done | tee "$out/package-cache-sha256.txt"
           for db in $dbs; do
             echo "## $db"
-            ls -f "$db" | grep '\.conf$'
+            env -u LD_PRELOAD ls -f "$db" | grep '\.conf$'
           done > "$out/readdir-order.txt"
           for db in $dbs; do
             echo "## $db"
-            ghc-pkg --no-user-package-db --package-db="$db" dump | grep '^id:'
+            ghc-pkg --no-user-package-db --package-db="$db" dump | grep -A1 '^id:'
           done > "$out/cache-order.txt"
           sha256sum /project/dist-newstyle/cache/plan.json | tee "$out/plan-sha256.txt"
           ghc --version > "$out/tools.txt"
@@ -205,20 +227,20 @@ jobs:
         working-directory: ${{ runner.temp }}/results
         run: |
           for d in servers-*; do
-            echo "## $d: $(head -1 "$d/tools.txt")"
+            echo "## $d: $(cat "$d/config.txt"), $(head -1 "$d/tools.txt")"
             cat "$d/sha256.txt"
             cat "$d/package-cache-sha256.txt"
             cat "$d/plan-sha256.txt"
           done
           for a in servers-*; do
             for b in servers-*; do
-              if [ "$a" \< "$b" ]; then
-                echo "## $a vs $b"
-                for f in "$a"/*-x86-64; do
+              if [ "$a" \< "$b" ] && cmp -s "$a/config.txt" "$b/config.txt"; then
+                echo "## $a vs $b: $(cat "$a/config.txt")"
+                for f in "$a"/*-"$(cat "$a/config.txt")"; do
                   n=$(basename "$f")
                   cmp -s "$f" "$b/$n" && echo "$n: equal" || echo "$n: differs"
                 done
-                for f in cache-order.txt readdir-order.txt plan-sha256.txt dpkg.txt; do
+                for f in package-cache-sha256.txt cache-order.txt readdir-order.txt plan-sha256.txt dpkg.txt; do
                   cmp -s "$a/$f" "$b/$f" && echo "$f: equal" || echo "$f: differs"
                 done
               fi
