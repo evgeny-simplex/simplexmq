@@ -1,9 +1,9 @@
-name: server-repro-probe
+name: server-repro-sorted
 
 on:
   push:
     branches:
-      - ep/server-repro-probe
+      - ep/server-repro-sorted
   workflow_dispatch:
 
 permissions:
@@ -23,43 +23,21 @@ jobs:
       matrix:
         include:
           - ghc: 9.14.1
-            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+            ref: e92073a17e855adf608509345d10734265d3a182
             runner: 1
             fs: seed A
           - ghc: 9.14.1
-            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+            ref: e92073a17e855adf608509345d10734265d3a182
             runner: 2
             fs: seed B
           - ghc: 9.14.1
-            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+            ref: e92073a17e855adf608509345d10734265d3a182
             runner: 3
             fs: seed A
           - ghc: 9.14.1
-            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+            ref: e92073a17e855adf608509345d10734265d3a182
             runner: 4
             fs: runner disk
-          - ghc: 9.14.1
-            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
-            runner: 5
-            fs: runner disk
-          - ghc: 9.6.3
-            ref: 85d0202d8c38edc8540ef7e612d78b4c8d82ab6f
-            runner: 6
-            fs: seed A
-          - ghc: 9.6.3
-            ref: 85d0202d8c38edc8540ef7e612d78b4c8d82ab6f
-            runner: 7
-            fs: seed B
-          - ghc: 9.14.1
-            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
-            runner: 8
-            fs: seed A, sorted
-            sorted: true
-          - ghc: 9.14.1
-            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
-            runner: 9
-            fs: seed B, sorted
-            sorted: true
     env:
       os: 24.04
       w: ${{ github.workspace }}/w
@@ -104,7 +82,7 @@ jobs:
       - name: Clone project
         uses: actions/checkout@v3
         with:
-          repository: simplex-chat/simplexmq
+          repository: evgeny-simplex/simplexmq
           ref: ${{ matrix.ref }}
           path: w/src
           submodules: recursive
@@ -126,43 +104,17 @@ jobs:
       - name: Start container
         run: |
           mkdir -p "$w/cabal"
-          if [ "${{ matrix.sorted }}" = true ]; then
-            cabal_dir=/build/cabal
-            project_dir=/build/project
-          else
-            cabal_dir=/root/.cabal
-            project_dir=/project
-          fi
           docker run -t -d \
             --device /dev/fuse \
             --cap-add SYS_ADMIN \
             --security-opt apparmor:unconfined \
             --name builder \
-            -v "$w/cabal":$cabal_dir \
+            -v "$w/cabal":/root/.cabal \
             -v /home/runner/work/_temp:/home/runner/work/_temp \
-            -v "$w/src":$project_dir \
+            -v "$w/src":/project \
             build/${{ env.os }}:latest
-
-      - name: Present the cabal directory, the project and the global package database sorted by name
-        if: matrix.sorted
-        shell: docker exec -t builder sh -eu {0}
-        run: |
-          apt-get update
-          apt-get install -y disorderfs
-          disorderfs --version || :
-          sorted() {
-            disorderfs --sort-dirents=yes --reverse-dirents=no --pad-blocks=0 "$1" "$2"
-          }
-          mkdir -p /root/.cabal /tmp/global-package-db
-          sorted /build/cabal /root/.cabal
-          sorted /build/project /project
-          db=$(ghc --print-global-package-db)
-          sorted "$db" /tmp/global-package-db
-          ghc-pkg --global-package-db /tmp/global-package-db recache
-          umount /tmp/global-package-db
-          ghc-pkg --no-user-package-db --global dump | grep '^id:'
-          ls -la /project | head
-          mount | grep -i fuse || :
+          docker exec builder scripts/sort-dir-listings.sh
+          docker exec builder sh -c 'mount | grep -i fuse || :; ghc-pkg --no-user-package-db --global dump | grep "^id:"; ls -f /project | head -20'
 
       - name: Build smp-server, xftp-server (postgresql) and tests
         shell: docker exec -t builder sh -eu {0}
