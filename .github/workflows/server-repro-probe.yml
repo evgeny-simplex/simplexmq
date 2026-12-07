@@ -23,19 +23,19 @@ jobs:
       matrix:
         include:
           - ghc: 9.14.1
-            ref: e92073a17e855adf608509345d10734265d3a182
+            ref: 167af34d37a76d79ed6e0cf0a4daf535c79a6e25
             runner: 1
             fs: seed A
           - ghc: 9.14.1
-            ref: e92073a17e855adf608509345d10734265d3a182
+            ref: 167af34d37a76d79ed6e0cf0a4daf535c79a6e25
             runner: 2
             fs: seed B
           - ghc: 9.14.1
-            ref: e92073a17e855adf608509345d10734265d3a182
+            ref: 167af34d37a76d79ed6e0cf0a4daf535c79a6e25
             runner: 3
             fs: seed A
           - ghc: 9.14.1
-            ref: e92073a17e855adf608509345d10734265d3a182
+            ref: 167af34d37a76d79ed6e0cf0a4daf535c79a6e25
             runner: 4
             fs: runner disk
     env:
