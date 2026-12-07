@@ -40,5 +40,22 @@ jobs:
               ls -f /src
               su builder -c "ls -f /src && touch /src/new && mkdir /src/dir && ls -ln /src"
               ls -ln /unsorted/src
+              mkdir -p /src/rm/sub
+              echo x > /src/rm/sub/f
+              exec 3< /src/rm/sub/f
+              rm /src/rm/sub/f
+              ls -la /src/rm/sub
+              rmdir /src/rm/sub || echo "rmdir failed without hard_remove"
+              exec 3<&-
+              umount /src
+              disorderfs -o nonempty,hard_remove --multi-user=yes --sort-dirents=yes --reverse-dirents=no --pad-blocks=0 /unsorted/src /src
+              mkdir -p /src/rm2/sub
+              echo x > /src/rm2/sub/f
+              exec 3< /src/rm2/sub/f
+              rm /src/rm2/sub/f
+              ls -la /src/rm2/sub
+              rmdir /src/rm2/sub && echo "rmdir succeeded with hard_remove"
+              cat <&3
+              exec 3<&-
               umount /src
             '
