@@ -1,0 +1,44 @@
+name: fuse-apt-probe
+
+on:
+  push:
+    branches:
+      - ep/fuse-apt-probe
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ubuntu ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["22.04", "24.04"]
+    steps:
+      - name: disorderfs beside fuse3
+        run: |
+          docker run --rm \
+            --device /dev/fuse \
+            --cap-add SYS_ADMIN \
+            --security-opt apparmor:unconfined \
+            ubuntu:${{ matrix.os }} sh -eux -c '
+              apt-get update -q
+              apt-get install -y -q fuse3 > /dev/null
+              apt-get install -y -s disorderfs
+              apt-get install -y -q disorderfs
+              dpkg -l | grep -i fuse
+              ls -l /bin/fusermount* /usr/bin/fusermount* || :
+              useradd -m builder
+              mkdir -p /src /unsorted/src
+              for f in zeta alpha mid Beta 10 9; do touch /src/$f; done
+              chown -R builder /src
+              mount --rbind /src /unsorted/src
+              disorderfs --multi-user=yes --sort-dirents=yes --reverse-dirents=no --pad-blocks=0 /unsorted/src /src
+              ls -f /unsorted/src
+              ls -f /src
+              su builder -c "ls -f /src && touch /src/new && mkdir /src/dir && ls -ln /src"
+              ls -ln /unsorted/src
+              umount /src
+            '
