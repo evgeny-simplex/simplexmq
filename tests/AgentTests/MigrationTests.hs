@@ -252,8 +252,8 @@ st `shouldHaveTables` expected = do
 testPendingVacuum :: IO ()
 testPendingVacuum = do
   r <- randomIO :: IO Word32
-  let openStore vacuum ms = do
-        Right st <- createDBStore (DBOpts (testDB r) [] "" False vacuum DB.TQOff) ms (MigrationConfig MCYesUp Nothing)
+  let openStore withVacuum ms = do
+        Right st <- createDBStore (DBOpts (testDB r) [] "" False withVacuum DB.TQOff) ms (MigrationConfig MCYesUp Nothing)
         v <- withTransaction st (`DB.query_` "PRAGMA user_version")
         closeDBStore st
         pure (map fromOnly v :: [Int])
