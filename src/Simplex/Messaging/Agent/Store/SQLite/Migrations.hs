@@ -45,14 +45,17 @@ run st migrationsTable vacuum = \case
   MTRUp [] -> pure ()
   MTRUp ms -> do
     mapM_ runUp ms
-    when vacuum $ withConnection' st (`execSQL` "VACUUM;")
+    when vacuum vacuumPending
   MTRDown ms -> mapM_ runDown $ reverse ms
-  MTRNone -> pure ()
+  MTRNone -> when vacuum vacuumPending
   where
     table = fromMaybe "migrations" migrationsTable
+    vacuumPending = withConnection' st $ \db -> do
+      pending <- SQL.query_ db "PRAGMA user_version;"
+      when (pending == [Only (1 :: Int)]) $ execSQL db "VACUUM; PRAGMA user_version = 0;"
     runUp Migration {name, up, down} = withTransaction' st $ \db -> do
       when (name == "m20220811_onion_hosts") $ updateServers db
-      insert db >> execSQL db up'
+      insert db >> execSQL db up' >> execSQL db "PRAGMA user_version = 1;"
       where
         insert db = SQL.execute db ("INSERT INTO " <> table <> " (name, down, ts) VALUES (?,?,?)") . (name,down,) =<< getCurrentTime
         up'

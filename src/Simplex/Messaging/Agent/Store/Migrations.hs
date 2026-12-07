@@ -48,7 +48,7 @@ sharedMigrateSchema dbm dbNew' migrations confirmMigrations = do
     Left e -> do
       when (confirmMigrations == MCConsole) $ confirmOrExit ("Database state error: " <> mtrErrorDescription e)
       pure . Left $ MigrationError e
-    Right MTRNone -> pure $ Right ()
+    Right MTRNone -> run dbm MTRNone $> Right ()
     Right ms@(MTRUp ums)
       | dbNew' -> run dbm ms $> Right ()
       | otherwise -> case confirmMigrations of

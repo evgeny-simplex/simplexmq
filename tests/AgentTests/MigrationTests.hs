@@ -28,6 +28,9 @@ import System.Directory (removeFile)
 migrationTests :: Spec
 migrationTests = do
   it "should determine migrations to run" testMigrationsToRun
+#if !defined(dbPostgres)
+  it "should vacuum at the next open with vacuum after migrations without it" testPendingVacuum
+#endif
   describe "run migrations" $ do
     -- (init migrs, tables)
     -- (final migrs, confirm modes, final tables or error)
@@ -245,4 +248,20 @@ shouldHaveTables :: DBStore -> [String] -> IO ()
 st `shouldHaveTables` expected = do
   tables <- map fromOnly <$> withTransaction st (`DB.query_` "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY 1")
   tables `shouldBe` "migrations" : expected
+
+testPendingVacuum :: IO ()
+testPendingVacuum = do
+  r <- randomIO :: IO Word32
+  let openStore vacuum ms = do
+        Right st <- createDBStore (DBOpts (testDB r) [] "" False vacuum DB.TQOff) ms (MigrationConfig MCYesUp Nothing)
+        v <- withTransaction st (`DB.query_` "PRAGMA user_version")
+        closeDBStore st
+        pure $ map fromOnly v
+  openStore False [m1] `shouldReturn` [1 :: Int]
+  openStore False [m1] `shouldReturn` [1]
+  openStore True [m1] `shouldReturn` [0]
+  openStore True [m1] `shouldReturn` [0]
+  openStore False [m1, m2] `shouldReturn` [1]
+  openStore True [m1, m2, m3] `shouldReturn` [0]
+  cleanup r
 #endif
