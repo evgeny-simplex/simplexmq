@@ -1,0 +1,239 @@
+name: server-repro-probe
+
+on:
+  push:
+    branches:
+      - ep/server-repro-probe
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SEED_A: 6f1c2e7a-3b44-4c1d-9a55-0e2d7c9b1a01
+  SEED_B: b3d9a8f0-52c6-4e7b-8d13-7a4f6e2c9d02
+
+jobs:
+  build:
+    name: GHC ${{ matrix.ghc }}, runner ${{ matrix.runner }}, ${{ matrix.fs }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ghc: 9.14.1
+            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+            runner: 1
+            fs: seed A
+          - ghc: 9.14.1
+            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+            runner: 2
+            fs: seed B
+          - ghc: 9.14.1
+            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+            runner: 3
+            fs: seed A
+          - ghc: 9.14.1
+            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+            runner: 4
+            fs: runner disk
+          - ghc: 9.14.1
+            ref: dd3dfabf4e1dbbc4791572f8f826f2cf5fc0d099
+            runner: 5
+            fs: runner disk
+          - ghc: 9.6.3
+            ref: 85d0202d8c38edc8540ef7e612d78b4c8d82ab6f
+            runner: 6
+            fs: seed A
+          - ghc: 9.6.3
+            ref: 85d0202d8c38edc8540ef7e612d78b4c8d82ab6f
+            runner: 7
+            fs: seed B
+    env:
+      os: 24.04
+      w: ${{ github.workspace }}/w
+    steps:
+      - name: Show runner
+        run: |
+          lsb_release -ds
+          uname -r
+          nproc
+          df -h /
+          docker version --format '{{.Server.Version}}'
+          docker info --format '{{.Driver}} {{.DockerRootDir}}'
+          root_dev=$(readlink -f /dev/disk/by-label/cloudimg-rootfs || findmnt -n -o SOURCE /)
+          echo "root device: $root_dev"
+          sudo tune2fs -l "$root_dev" | grep -iE 'hash seed|directory hash|filesystem flags' || true
+
+      - name: Put Docker storage and the build directory on ext4 with the hash seed
+        if: matrix.fs != 'runner disk'
+        run: |
+          seed=${{ matrix.fs == 'seed A' && env.SEED_A || env.SEED_B }}
+          sudo systemctl stop docker.socket docker containerd
+          sudo truncate -s 80G /repro.img
+          sudo mkfs.ext4 -q -F -E hash_seed="$seed" /repro.img
+          sudo mkdir -p /repro
+          sudo mount -o loop /repro.img /repro
+          sudo tune2fs -l "$(findmnt -n -o SOURCE /repro)" | grep -iE 'hash seed|directory hash|filesystem flags'
+          sudo mkdir -p /repro/docker /repro/containerd /repro/w "$w"
+          sudo mount --bind /repro/docker /var/lib/docker
+          sudo mount --bind /repro/containerd /var/lib/containerd
+          sudo mount --bind /repro/w "$w"
+          sudo chown "$USER" "$w"
+          sudo systemctl start containerd docker
+          docker info --format '{{.Driver}} {{.DockerRootDir}}'
+          findmnt /var/lib/docker /var/lib/containerd "$w"
+
+      - name: Use the runner disk
+        if: matrix.fs == 'runner disk'
+        run: mkdir -p "$w"
+
+      - name: Clone project
+        uses: actions/checkout@v3
+        with:
+          repository: simplex-chat/simplexmq
+          ref: ${{ matrix.ref }}
+          path: w/src
+          submodules: recursive
+
+      - name: Set up Docker Buildx
+        uses: simplex-chat/docker-setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: simplex-chat/docker-build-push-action@v6
+        with:
+          context: w/src
+          load: true
+          file: w/src/Dockerfile.build
+          tags: build/${{ env.os }}:latest
+          build-args: |
+            TAG=${{ env.os }}
+            GHC=${{ matrix.ghc }}
+
+      - name: Start container
+        run: |
+          mkdir -p "$w/cabal"
+          docker run -t -d \
+            --device /dev/fuse \
+            --cap-add SYS_ADMIN \
+            --security-opt apparmor:unconfined \
+            --name builder \
+            -v "$w/cabal":/root/.cabal \
+            -v /home/runner/work/_temp:/home/runner/work/_temp \
+            -v "$w/src":/project \
+            build/${{ env.os }}:latest
+
+      - name: Build smp-server, xftp-server (postgresql) and tests
+        shell: docker exec -t builder sh -eu {0}
+        run: |
+          started=$(date +%s)
+          chmod -fR 777 ~/.cabal ./dist-newstyle ./dist-postgres ./dist-client-postgres || :; git config --global --add safe.directory '*'
+          scripts/ci/prune-old-builds.sh dist-newstyle dist-postgres dist-client-postgres
+          cabal update
+          cabal build --builddir=dist-newstyle --jobs=$(nproc) --enable-tests -fserver_postgres
+          mkdir -p /out
+          for i in smp-server xftp-server ntf-server simplexmq-test; do
+            bin=$(find /project/dist-newstyle -name "$i" -type f -executable)
+            chmod +x "$bin"
+            cp "$bin" /out/
+          done
+          strip /out/smp-server /out/xftp-server /out/ntf-server
+          echo "postgres build: $((($(date +%s) - started) / 60)) min"
+
+      - name: Copy smp-server, xftp-server (postgresql) from container
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          for i in smp-server xftp-server; do
+            docker cp builder:/out/$i "$RUNNER_TEMP/out/$i-postgres-ubuntu-24_04-x86-64"
+          done
+
+      - name: Build everything else (standard)
+        shell: docker exec -t builder sh -eu {0}
+        run: |
+          started=$(date +%s)
+          cabal build --jobs=$(nproc)
+          mkdir -p /out
+          for i in smp-server xftp-server xftp; do
+            bin=$(find /project/dist-newstyle -name "$i" -type f -executable)
+            strip "$bin"
+            chmod +x "$bin"
+            cp "$bin" /out/
+          done
+          echo "standard build: $((($(date +%s) - started) / 60)) min"
+
+      - name: Copy binaries from container
+        run: |
+          docker cp builder:/out "$RUNNER_TEMP/bins"
+          for i in smp-server xftp-server ntf-server xftp; do
+            mv "$RUNNER_TEMP/bins/$i" "$RUNNER_TEMP/out/$i-ubuntu-24_04-x86-64"
+          done
+          cd "$RUNNER_TEMP/out"
+          sha256sum *-x86-64 | tee sha256.txt
+
+      - name: Record package databases
+        shell: docker exec -t builder sh -eu {0}
+        run: |
+          out=/home/runner/work/_temp/out
+          dbs="$(ghc --print-global-package-db) $(echo /root/.cabal/store/ghc-*/package.db) $(echo /project/dist-newstyle/packagedb/ghc-*)"
+          for db in $dbs; do
+            echo "$(sha256sum "$db/package.cache" | cut -d' ' -f1) $db"
+          done | tee "$out/package-cache-sha256.txt"
+          for db in $dbs; do
+            echo "## $db"
+            ls -f "$db" | grep '\.conf$'
+          done > "$out/readdir-order.txt"
+          for db in $dbs; do
+            echo "## $db"
+            ghc-pkg --no-user-package-db --package-db="$db" dump | grep '^id:'
+          done > "$out/cache-order.txt"
+          sha256sum /project/dist-newstyle/cache/plan.json | tee "$out/plan-sha256.txt"
+          ghc --version > "$out/tools.txt"
+          cabal --version >> "$out/tools.txt"
+          dpkg-query -W -f '${binary:Package} ${Version}\n' | sort > "$out/dpkg.txt"
+          cat "$out/tools.txt"
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: servers-${{ matrix.runner }}
+          path: ${{ runner.temp }}/out
+          retention-days: 14
+          if-no-files-found: warn
+
+  compare:
+    name: compare
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: servers-*
+          path: ${{ runner.temp }}/results
+
+      - name: Compare
+        working-directory: ${{ runner.temp }}/results
+        run: |
+          for d in servers-*; do
+            echo "## $d: $(head -1 "$d/tools.txt")"
+            cat "$d/sha256.txt"
+            cat "$d/package-cache-sha256.txt"
+            cat "$d/plan-sha256.txt"
+          done
+          for a in servers-*; do
+            for b in servers-*; do
+              if [ "$a" \< "$b" ]; then
+                echo "## $a vs $b"
+                for f in "$a"/*-x86-64; do
+                  n=$(basename "$f")
+                  cmp -s "$f" "$b/$n" && echo "$n: equal" || echo "$n: differs"
+                done
+                for f in cache-order.txt readdir-order.txt plan-sha256.txt dpkg.txt; do
+                  cmp -s "$a/$f" "$b/$f" && echo "$f: equal" || echo "$f: differs"
+                done
+              fi
+            done
+          done
