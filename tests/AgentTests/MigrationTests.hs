@@ -256,8 +256,8 @@ testPendingVacuum = do
         Right st <- createDBStore (DBOpts (testDB r) [] "" False vacuum DB.TQOff) ms (MigrationConfig MCYesUp Nothing)
         v <- withTransaction st (`DB.query_` "PRAGMA user_version")
         closeDBStore st
-        pure $ map fromOnly v
-  openStore False [m1] `shouldReturn` [1 :: Int]
+        pure (map fromOnly v :: [Int])
+  openStore False [m1] `shouldReturn` [1]
   openStore False [m1] `shouldReturn` [1]
   openStore True [m1] `shouldReturn` [0]
   openStore True [m1] `shouldReturn` [0]
