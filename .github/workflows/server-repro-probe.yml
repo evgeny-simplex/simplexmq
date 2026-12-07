@@ -23,15 +23,17 @@ jobs:
       matrix:
         include:
           - ghc: 9.14.1
-            ref: 167af34d37a76d79ed6e0cf0a4daf535c79a6e25
-            runner: 5
+            ref: 5ffc73cbf2368f6848c0ef3832924c24517def92
+            runner: 1
             fs: seed A
-            variant: cabal
           - ghc: 9.14.1
-            ref: 167af34d37a76d79ed6e0cf0a4daf535c79a6e25
-            runner: 6
+            ref: 5ffc73cbf2368f6848c0ef3832924c24517def92
+            runner: 2
             fs: seed B
-            variant: cabal
+          - ghc: 9.14.1
+            ref: 5ffc73cbf2368f6848c0ef3832924c24517def92
+            runner: 3
+            fs: runner disk
     env:
       os: 24.04
       w: ${{ github.workspace }}/w
@@ -107,18 +109,7 @@ jobs:
             -v /home/runner/work/_temp:/home/runner/work/_temp \
             -v "$w/src":/project \
             build/${{ env.os }}:latest
-          if [ "${{ matrix.variant }}" = cabal ]; then
-            docker exec builder sh -eu -c '
-              for dir in "${CABAL_DIR:-$HOME/.cabal}" "$(ghc --print-global-package-db)"; do
-                mkdir -p "/unsorted$dir"
-                mount --rbind "$dir" "/unsorted$dir"
-                disorderfs -o nonempty,hard_remove --multi-user=yes --sort-dirents=yes --reverse-dirents=no --pad-blocks=0 "/unsorted$dir" "$dir"
-              done
-              ghc-pkg recache --global'
-          else
-            docker exec builder scripts/sort-dir-listings.sh
-          fi
-          docker exec builder sh -c 'mount | grep -i fuse || :; ghc-pkg --no-user-package-db --global dump | grep "^id:"; ls -f /project | head -20'
+          docker exec builder sh -c 'echo "LD_PRELOAD=$LD_PRELOAD"; ghc-pkg --no-user-package-db --global dump | grep "^id:"; ls -f /project | head -20; env -u LD_PRELOAD ls -f /project | head -20'
 
       - name: Build smp-server, xftp-server (postgresql) and tests
         shell: docker exec -t builder sh -eu {0}
