@@ -35,7 +35,7 @@ jobs:
               for f in zeta alpha mid Beta 10 9; do touch /src/$f; done
               chown -R builder /src
               mount --rbind /src /unsorted/src
-              disorderfs --multi-user=yes --sort-dirents=yes --reverse-dirents=no --pad-blocks=0 /unsorted/src /src
+              disorderfs -o nonempty --multi-user=yes --sort-dirents=yes --reverse-dirents=no --pad-blocks=0 /unsorted/src /src
               ls -f /unsorted/src
               ls -f /src
               su builder -c "ls -f /src && touch /src/new && mkdir /src/dir && ls -ln /src"
