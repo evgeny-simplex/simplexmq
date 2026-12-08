@@ -55,7 +55,7 @@ run st@DBStore {dbFilePath} migrationsTable vacuum = \case
   MTRUp [] -> pure ()
   MTRUp ms -> do
     mapM_ runUp ms
-    when vacuum $ withMVar vacuumLock $ \_ -> withConnection' st vacuumWithTempFile
+    when vacuum $ withConnection' st vacuumWithTempFile
   MTRDown ms -> mapM_ runDown $ reverse ms
   MTRNone -> pure ()
   where
