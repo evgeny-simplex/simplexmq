@@ -6,17 +6,29 @@ on:
       - ep/sntrup761-c-diag
 
 jobs:
-  apt:
+  c:
     runs-on: ubuntu-24.04
     container: debian:bookworm
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [ep/sntrup761-assurance-ci, ep/sntrup761-libntruprime-ci]
     steps:
-      - name: Sources and versions
+      - name: Install compilers and OpenSSL
         run: |
-          cat /etc/apt/sources.list.d/debian.sources
-          dpkg -l libc6 | tail -1
+          rm /etc/apt/sources.list.d/debian.sources
+          echo "deb http://deb.debian.org/debian bookworm main" > /etc/apt/sources.list
           dpkg --add-architecture i386
           dpkg --add-architecture armhf
           apt-get update
-          apt-cache policy libc6 libc6:armhf libc6:i386 libssl3 libssl3:armhf libssl3:i386 libssl-dev:armhf
-          apt-get install -y --no-install-recommends libc6:armhf || true
-          apt-get install -y --no-install-recommends libc6:i386 || true
+          apt-get install -y --no-install-recommends ca-certificates git gcc libc6-dev libssl-dev gcc-i686-linux-gnu libssl-dev:i386 gcc-arm-linux-gnueabihf libssl-dev:armhf qemu-user
+
+      - name: Clone project
+        uses: actions/checkout@v3
+        with:
+          ref: ${{ matrix.ref }}
+          submodules: recursive
+
+      - name: Check the fixtures
+        shell: bash
+        run: scripts/ci/sntrup761-c.sh "$RUNNER_TEMP/sntrup761-c" x86-64 i686 armv7-arm armv7-thumb
