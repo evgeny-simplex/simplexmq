@@ -1,0 +1,22 @@
+name: c-diag
+
+on:
+  push:
+    branches:
+      - ep/sntrup761-c-diag
+
+jobs:
+  apt:
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    steps:
+      - name: Sources and versions
+        run: |
+          cat /etc/apt/sources.list.d/debian.sources
+          dpkg -l libc6 | tail -1
+          dpkg --add-architecture i386
+          dpkg --add-architecture armhf
+          apt-get update
+          apt-cache policy libc6 libc6:armhf libc6:i386 libssl3 libssl3:armhf libssl3:i386 libssl-dev:armhf
+          apt-get install -y --no-install-recommends libc6:armhf || true
+          apt-get install -y --no-install-recommends libc6:i386 || true
