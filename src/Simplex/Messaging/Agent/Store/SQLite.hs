@@ -163,7 +163,7 @@ removeMigrationBackup DBStore {dbMigrationBackup} =
   atomically (swapTVar dbMigrationBackup Nothing) >>= mapM_ remove
   where
     remove f =
-      (removeFile f >> logInfo ("removed migration backup " <> T.pack f))
+      (removeFile (f <> ".control") >> logInfo ("removed migration backup " <> T.pack f))
         `catchOwn'` \e -> logWarn $ "failed to remove migration backup " <> T.pack f <> ": " <> tshow e
 
 openSQLiteStore :: DBStore -> ScrubbedBytes -> Bool -> IO ()
