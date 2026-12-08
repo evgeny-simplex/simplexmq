@@ -168,7 +168,7 @@ removeMigrationBackup DBStore {dbMigrationBackup} =
         `catchOwn'` \e -> logWarn $ "failed to remove migration backup " <> T.pack f <> ": " <> tshow e
 
 forgetMigrationBackup :: DBStore -> IO ()
-forgetMigrationBackup DBStore {dbMigrationBackup} = atomically $ writeTVar dbMigrationBackup Nothing
+forgetMigrationBackup DBStore {dbMigrationBackup} = void $ readTVarIO dbMigrationBackup
 
 openSQLiteStore :: DBStore -> ScrubbedBytes -> Bool -> IO ()
 openSQLiteStore st@DBStore {dbClosed} key keepKey =
