@@ -4174,9 +4174,11 @@ fastSwitchComplete a bId b aId = do
     ("", c, SWITCH QDRcv SPConfirmed stats) | c == bId -> do
       liftIO $ rcvSwchStatuses' stats `shouldMatchList` [Just RSSendingQADD, Nothing]
       phaseRcv a bId SPCompleted [Nothing]
+      liftIO $ putStrLn "FAST-ROTATION-ORDER: SPConfirmed then SPCompleted"
     ("", c, SWITCH QDRcv SPCompleted stats) | c == bId -> do
       liftIO $ rcvSwchStatuses' stats `shouldMatchList` [Nothing]
       phaseRcv a bId SPConfirmed [Nothing]
+      liftIO $ putStrLn $ "FAST-ROTATION-ORDER: SPCompleted " <> show (rcvSwchStatuses' stats) <> " then SPConfirmed [Nothing]"
     r -> error $ "unexpected event: " <> show r
   phaseSnd b aId SPCompleted [Nothing]
 
