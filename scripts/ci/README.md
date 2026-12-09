@@ -6,8 +6,10 @@
 
 | Trigger | Build | Jobs |
 |---|---|---|
-| a push to a draft pull request<br>a manual run (workflow_dispatch)<br>a push to master or stable in a fork | reduced | build-reduced: 2 entries, ubuntu-24.04 x86-64, GHC 9.14.1, at -O0 (-O2 on pushes), without the standard build |
-| a pull request marked ready for review, and later pushes to it<br>a merge queue run (merge_group)<br>a push to master or stable in simplex-chat/simplexmq<br>a push of a v* tag | full | build: 6 entries (9.14.1, x86-64 and aarch64), at -O0 on pull requests and -O2 on pushes |
+| a push to a draft pull request<br>a manual run (workflow_dispatch)<br>a push to master, master-914 or stable in a fork | reduced | build-reduced: 2 entries, ubuntu-24.04 x86-64, GHC 9.14.2, at -O0 (-O2 on pushes), without the standard build |
+| a pull request marked ready for review, and later pushes to it<br>a merge queue run (merge_group)<br>a push to master or stable in simplex-chat/simplexmq<br>a push of a v* tag | full | build: 6 entries (9.14.2, x86-64 and aarch64), at -O0 on pull requests and -O2 on pushes |
+
+A push to master-914 in simplex-chat/simplexmq runs neither build, only maybe-release, resolver (python) and the [reproducibility check](#reproducibility-check).
 
 Both builds also run maybe-release and resolver (python). Tests run on the x86-64 entries, after xftp-web is built with Node.js 22 (`npm install`, `npm run build`) for the XFTP Web Client tests. In both builds, the ubuntu-24.04 x86-64 entry named "PostgreSQL agent store" builds and runs only the tests built with `-fclient_postgres -fslow_servers` (agent with the PostgreSQL store, and XFTP servers that delay responses for the slow-server test, which the other builds skip), in the build directory dist-client-postgres, in step "Test with PostgreSQL agent store", in parallel with the other entries; its build directory has its own cache key. After the tests, step "Check generated files" fails if a test changed a tracked file: the schema dump and query plan tests overwrite their files, so a stale file fails here even when the test passes on retry. The reduced build restores the -O0 build caches saved by master pushes; the Docker image cache is tagged by ISO week, so the first run of a week rebuilds the image.
 
@@ -17,11 +19,11 @@ all-ok runs last in every run and fails when a job it needs failed or was cancel
 
 ## Reproducibility check
 
-release-binaries builds the six release binaries for ubuntu-24.04 x86-64 twice, each on its own runner, with the steps of a tag: Dockerfile.build without the image cache, without cabal caches, at -O2, in the build directory dist-newstyle. The build `first` runs on the runner's disk; the build `again` puts Docker's storage, the cabal directory and the project on ext4 with another directory hash seed, which lists the entries of each directory in another order. reproducible fails when a binary of the two builds differs. Each build takes 23–28 minutes.
+release-binaries builds the six release binaries for ubuntu-24.04 x86-64 twice, each on its own runner, with the steps of a tag: Dockerfile.build without the image cache, without cabal caches, at -O2, in the build directory dist-newstyle. The build `first` runs on the runner's disk; for the build `again`, Docker's storage, the cabal directory and the project are on ext4 with another directory hash seed, so that `readdir` returns the entries of each directory in another order. reproducible fails when a binary of the two builds differs. Each build takes 24–32 minutes, in parallel with the other jobs.
 
 | Trigger | Reproducibility check |
 |---|---|
-| a push to master or stable in simplex-chat/simplexmq<br>a push of a v* tag<br>a merge queue run | always |
+| a push to master, master-914 or stable in simplex-chat/simplexmq<br>a push of a v* tag<br>a merge queue run | always |
 | a pull request ready for review, and later pushes to it | when it changes Dockerfile.build, cabal.project or build.yml |
 | a manual run | with the input `reproduce` |
 
