@@ -94,7 +94,7 @@ jobs:
             -v /home/runner/work/_temp:/home/runner/work/_temp \
             -v "$w/src":/project \
             build/24.04:latest
-          docker exec builder sh -c 'echo "LD_PRELOAD=$LD_PRELOAD"; git -C /project log -1 --format=%H'
+          docker exec builder sh -c 'echo "LD_PRELOAD=$LD_PRELOAD"; git -c safe.directory="*" -C /project log -1 --format=%H'
 
       - name: Build smp-server, xftp-server (postgresql) and tests
         shell: docker exec -t builder sh -eu {0}
