@@ -465,6 +465,8 @@ katRequests sizes r = first B.concat $ swap $ mapAccumL (\r' size -> swap $ katR
 testSNTRUP761Fixtures :: IO ()
 testSNTRUP761Fixtures = do
   fixtures <- mapM fixtureValues [0 .. 99]
+  B.writeFile "tests/fixtures/sntrup761/hashes.rsp" $ B.concat (zipWith rspEntry [0 ..] $ map (map $ second C.sha256Hash) fixtures)
+  B.writeFile "tests/fixtures/sntrup761/full.rsp" $ B.concat (zipWith rspEntry [0 .. 9] fixtures)
   B.concat (zipWith rspEntry [0 ..] $ map (map $ second C.sha256Hash) fixtures) `shouldMatchRsp` "tests/fixtures/sntrup761/hashes.rsp"
   B.concat (zipWith rspEntry [0 .. 9] fixtures) `shouldMatchRsp` "tests/fixtures/sntrup761/full.rsp"
 

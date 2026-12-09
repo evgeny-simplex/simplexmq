@@ -462,6 +462,13 @@ jobs:
           ATTEMPTS: ${{ (github.ref == 'refs/heads/stable' || startsWith(github.ref, 'refs/tags/v')) && 3 || 1 }}
         run: scripts/ci/run-tests.sh ./simplexmq-test
 
+      - name: Upload sntrup761 fixtures
+        if: ${{ !cancelled() && matrix.should_run == true && matrix.arch == 'x86-64' && matrix.client_postgres != true }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sntrup761-fixtures
+          path: tests/fixtures/sntrup761/
+
       - name: Test with PostgreSQL agent store
         if: ${{ !cancelled() && steps.build-client-postgres.outcome == 'success' }}
         timeout-minutes: 120
