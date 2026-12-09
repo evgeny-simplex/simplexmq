@@ -80,7 +80,6 @@ createDBStore :: DBOpts -> [Migration] -> MigrationConfig -> IO (Either Migratio
 createDBStore opts@DBOpts {dbFilePath} migrations migrationConfig = do
   let dbDir = takeDirectory dbFilePath
   createDirectoryIfMissing True dbDir
-  whenM (all isNothing <$> mapM lookupEnv ["SQLITE_TMPDIR", "TMPDIR"]) $ setEnv "SQLITE_TMPDIR" dbDir
   st <- connectSQLiteStore opts
   r <- migrateDBSchema st opts Nothing migrations migrationConfig `onException` closeDBStore st
   case r of
