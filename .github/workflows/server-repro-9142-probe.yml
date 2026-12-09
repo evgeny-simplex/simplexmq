@@ -15,13 +15,27 @@ env:
 
 jobs:
   build:
-    name: ubuntu-24.04-x86-64, ${{ matrix.fs }}
-    runs-on: ubuntu-24.04
+    name: ubuntu-${{ matrix.os }}-${{ matrix.arch }}, ${{ matrix.fs }}
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        fs: [seed A, seed B, seed C, runner disk]
+        fs: [seed A, seed B]
+        config: [22.04 x86-64, 24.04 aarch64, 22.04 aarch64]
+        include:
+          - config: 22.04 x86-64
+            os: "22.04"
+            arch: x86-64
+            image: ubuntu-22.04
+          - config: 24.04 aarch64
+            os: "24.04"
+            arch: aarch64
+            image: ubuntu-24.04-arm
+          - config: 22.04 aarch64
+            os: "22.04"
+            arch: aarch64
+            image: ubuntu-22.04-arm
     env:
       ref: c9f569a0d04d0e542e77141074183f9df0dfea6e
       w: ${{ github.workspace }}/w
@@ -77,9 +91,9 @@ jobs:
           context: w/src
           load: true
           file: w/src/Dockerfile.build
-          tags: build/24.04:latest
+          tags: build/${{ matrix.os }}:latest
           build-args: |
-            TAG=24.04
+            TAG=${{ matrix.os }}
             GHC=9.14.2
 
       - name: Start container
@@ -93,7 +107,7 @@ jobs:
             -v "$w/cabal":/root/.cabal \
             -v /home/runner/work/_temp:/home/runner/work/_temp \
             -v "$w/src":/project \
-            build/24.04:latest
+            build/${{ matrix.os }}:latest
           docker exec builder sh -c 'echo "LD_PRELOAD=$LD_PRELOAD"; git -c safe.directory="*" -C /project log -1 --format=%H'
 
       - name: Build smp-server, xftp-server (postgresql) and tests
@@ -166,7 +180,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: servers-${{ matrix.fs == 'runner disk' && 'disk' || matrix.fs == 'seed A' && 'a' || matrix.fs == 'seed B' && 'b' || 'c' }}
+          name: servers-${{ matrix.os }}-${{ matrix.arch }}-${{ matrix.fs == 'seed A' && 'a' || 'b' }}
           path: ${{ runner.temp }}/out
           retention-days: 14
           if-no-files-found: warn
@@ -190,9 +204,9 @@ jobs:
             echo "## $d: $(head -1 "$d/tools.txt")"
             cat "$d/sha256.txt" "$d/package-cache-sha256.txt" "$d/plan-sha256.txt"
           done
-          for a in servers-*; do
-            for b in servers-*; do
-              if [ "$a" \< "$b" ]; then
+          for a in servers-*-a; do
+            for b in "${a%-a}-b"; do
+              if [ -d "$b" ]; then
                 echo "## $a vs $b"
                 for f in smp-server smp-server-postgres xftp-server xftp-server-postgres ntf-server xftp package-cache-sha256.txt readdir-order.txt cache-order.txt cache-set.txt plan-sha256.txt; do
                   cmp -s "$a/$f" "$b/$f" && echo "$f: equal" || echo "$f: differs"
