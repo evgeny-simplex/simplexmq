@@ -134,15 +134,17 @@ flowchart LR
 - Android sets `TMPDIR` for app processes from Android 13 (ActivityThread, android13-release); android12L-release sets only `java.io.tmpdir`. Without `TMPDIR`, no directory of SQLite's list is writable for an app: VACUUM with FILE fails with `SQLITE_IOERR_GETTEMPPATH` once the temporary database needs a file, beyond its page cache, and the repeated VACUUM keeps the memory use of today.
 - D6: `createDBStore` of SQLite sets `SQLITE_TMPDIR` to the directory of the database,
   before its connection, when neither `SQLITE_TMPDIR` nor `TMPDIR` is set.
-  - The first `createDBStore` of a process opens SQLite's first connection,
+  - In the apps, the libraries and the CLI, the first `createDBStore` of a process opens SQLite's first connection,
     so `sqlite3_os_init` reads the value; a later call changes nothing that SQLite reads.
   - The core sets the variable itself, so the libc that SQLite uses sees it;
     an app that sets `TMPDIR` before it loads the core is not seen by a core that runs under ARM translation
     (section 6).
-  - Cost: the environment is process-wide; `setenv` runs only while neither variable is set,
-    and two first opens in parallel threads could call `setenv` while another thread calls `getenv`.
+  - Cost: the environment is process-wide; while `setenv` runs, another thread of the process that reads
+    the environment (`getenv` in any library) can read a changed or freed environment;
+    it runs only while neither variable is set, at most at the first opens of a process.
   - iOS and Android 13 and later set `TMPDIR`, so they are unchanged;
-    on Linux desktop and the CLI without `TMPDIR`, the temporary file of VACUUM is beside the database.
+    on Linux desktop and the CLI without `TMPDIR`, the temporary file of VACUUM is beside the database;
+    on Windows, SQLite reads neither variable (cbits/sqlite3.c:48434-48440, Cygwin builds only).
 - Test, tests/AgentTests/MigrationTests.hs, SQLite: a database created without `auto_vacuum = FULL`, with free pages, is in mode 1 without free pages after up migrations, and `temp_store` of the store's connection is 0, as before. Its VACUUM opens no temporary file, as the temporary database stays within its page cache, so the test guards only that VACUUM runs and that temp_store is DEFAULT after it; the effect of FILE is shown by the measurement of section 3.
 - The repeated VACUUM is not tested: SQLite skips a temporary directory that is not writable and takes the first writable directory of its list (/var/tmp in the CI container); the one setting a test could change, `sqlite3_temp_directory` (`PRAGMA temp_store_directory`), refuses a directory that is not writable (cbits/sqlite3.c:138015-138021) and is a process-wide value that SQLite allows to change only while no other thread uses SQLite, while the tests run in parallel.
 - Test of D6, run alone in the `sequential` group of tests/Test.hs, as the environment is process-wide:
