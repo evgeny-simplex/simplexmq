@@ -16,6 +16,7 @@ A change of Dockerfile.build, cabal.project, build.yml, GHC or a dependency can 
   - in the merge queue;
   - on a pull request ready for review that changes Dockerfile.build, cabal.project or build.yml;
   - on a manual run with the input `reproduce`.
+- Other changes, simplexmq.cabal included, are checked in the merge queue or at the push of the branch they are merged into.
 - A push of master-914 in simplex-chat/simplexmq runs these jobs without the job `build`.
 - all-ok needs both jobs.
 
