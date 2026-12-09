@@ -94,7 +94,7 @@ migrateDBSchema st@DBStore {dbMigrationBackup} DBOpts {dbFilePath, vacuum} migra
       backup = mkBackup <$> backupPath
       mkBackup bp =
         let f = (if null bp then dbFilePath else bp </> takeFileName dbFilePath) <> ".bak"
-          in copyFile dbFilePath f >> atomically (writeTVar dbMigrationBackup $ Just f)
+          in copyFile dbFilePath f >> atomically (writeTVar dbMigrationBackup Nothing)
       dbm = DBMigrate {initialize, getCurrent, run, backup}
    in sharedMigrateSchema dbm (dbNew st) migrations confirm
 
