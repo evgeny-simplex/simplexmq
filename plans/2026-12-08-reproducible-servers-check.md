@@ -2,7 +2,7 @@
 
 ## Problem
 
-A change of Dockerfile.build, cabal.project, build.yml, GHC or a dependency can make the release binaries differ between machines again, as GHC 9.14.1 did before the preload of Dockerfile.build. Each CI run builds them once, so a difference shows only when a release is reproduced on another machine.
+A change of Dockerfile.build, cabal.project, build.yml, GHC or a dependency can make the release binaries differ between machines, as GHC 9.14.1 did: smp-server and xftp-server, with and without PostgreSQL, changed with the order of directory entries of the build file system. With GHC 9.14.2, each release configuration builds the same six binaries on file systems that list the package databases in different orders. Each CI run builds them once, so a difference shows only when a release is reproduced on another machine.
 
 ## Decisions
 
@@ -32,5 +32,5 @@ flowchart LR
 ## Tests
 
 - A manual run with `reproduce` on this branch: the job `reproducible` passes.
-- The same on this branch without the preload of Dockerfile.build: the job `reproducible` fails.
+- The same jobs on master-914 with GHC 9.14.1: the job `reproducible` fails.
 - The reduced build of this branch.
