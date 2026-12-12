@@ -53,7 +53,7 @@ class Elf:
             (_, _, _, _, stroff, _, _, _, _, _) = secs[link]
             for j in range(size // entsize):
                 (st_name, st_info, st_other, st_shndx, st_value, st_size) = struct.unpack_from("<IBBHQQ", m, off + j * entsize)
-                if st_value == 0 or st_shndx == 0:
+                if st_value == 0 or st_shndx == 0 or m[stroff + st_name] == ord("$"):
                     continue
                 end = m.find(b"\0", stroff + st_name)
                 syms.append((st_value, m[stroff + st_name:end].decode(errors="replace")))
@@ -156,6 +156,49 @@ class Analyzer:
                 pos = j + 1
         return found
 
+    def words(self, addr, n):
+        return [self.word((addr & ~7) + 8 * k) for k in range(n)]
+
+    def short(self, v):
+        if v is None:
+            return "<unreadable>"
+        d = self.describe(v)
+        return "%#x(%s)" % (v, d) if d else "%#x" % v
+
+    def chain(self, y, steps):
+        for i in range(steps):
+            (yi, y1, y2) = self.words(y, 3)
+            print("[%d] y %#x: %s | %s | %s" % (i, y & ~7, self.short(yi), self.short(y1), self.short(y2)))
+            if y2 is None or not (0x4200000000 <= y2 < 0x5200000000):
+                return
+            z = y2
+            (zi, z1, z2, z3) = self.words(z, 4)
+            print("    z %#x: %s | %s | %s | %s" % (z & ~7, self.short(zi), self.short(z1), self.short(z2), self.short(z3)))
+            if z1 is not None and 0x4200000000 <= z1 < 0x5200000000:
+                (ti, t1, t2) = self.words(z1, 3)
+                print("    z.ind %#x: %s | %s | %s" % (z1, self.short(ti), self.short(t1), self.short(t2)))
+            if y1 is not None and 0x4200000000 <= y1 < 0x5200000000:
+                (vi, v1, v2) = self.words(y1, 3)
+                print("    y.ind %#x: %s | %s | %s" % (y1, self.short(vi), self.short(v1), self.short(v2)))
+            if z3 is None or not (0x4200000000 <= z3 < 0x5200000000):
+                return
+            y = z3
+
+    def ioref(self, addr, steps):
+        for _ in range(8):
+            p = addr & ~7
+            ip = self.word(p)
+            inf = self.info(ip)
+            print("  %#x %s" % (p, self.describe(ip)))
+            if inf is None:
+                return
+            if inf[0].startswith("MUT_VAR"):
+                var = self.word(p + 8)
+                print("  MutVar %#x value %s" % (p, self.short(var)))
+                self.chain(var, steps)
+                return
+            addr = self.word(p + 8)
+
     def closure(self, addr):
         p = addr & ~7
         ip = self.word(p)
@@ -183,6 +226,12 @@ def main():
                 else:
                     print("no symbol " + n)
             continue
+        if cmd == "ioref":
+            if parts[1] in names:
+                a.ioref(names[parts[1]], int(parts[2]))
+            else:
+                print("no symbol " + parts[1])
+            continue
         args = [int(x, 0) for x in parts[1:]]
         if cmd == "sym":
             for x in args:
@@ -200,6 +249,8 @@ def main():
         elif cmd == "closure":
             for x in args:
                 a.closure(x)
+        elif cmd == "chain":
+            a.chain(args[0], args[1])
         sys.stdout.flush()
 
 

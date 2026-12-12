@@ -567,31 +567,41 @@ jobs:
             should_run: true
     steps: *build-steps
 
-  segv-analyze:
+  segv-plan:
     if: startsWith(inputs.tests, 'analyze')
     runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
+    outputs:
+      run_id: ${{ steps.input.outputs.run_id }}
+      matrix: ${{ steps.input.outputs.matrix }}
     steps:
-      - name: Clone project
-        uses: actions/checkout@v3
-
       - name: Parse input
         id: input
         env:
           INPUT: ${{ inputs.tests }}
         run: |
-          read -r _ run_id artifact commands <<< "$INPUT"
+          read -r _ run_id items <<< "$INPUT"
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
-          echo "commands=$commands" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(printf '%s\n' $items | jq -R -c 'split(":") | {artifact: .[0], commands: .[1]}' | jq -s -c .)" >> "$GITHUB_OUTPUT"
+
+  segv-analyze:
+    needs: segv-plan
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.segv-plan.outputs.matrix) }}
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v3
 
       - name: Download crash data
         uses: actions/download-artifact@v4
         with:
-          name: ${{ steps.input.outputs.artifact }}
-          run-id: ${{ steps.input.outputs.run_id }}
+          name: ${{ matrix.artifact }}
+          run-id: ${{ needs.segv-plan.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: segv
 
@@ -602,7 +612,7 @@ jobs:
           ls -la core simplexmq-test
 
       - name: Analyze
-        run: python3 -I scripts/ci/segv-core.py simplexmq-test core "scripts/ci/segv-commands/${{ steps.input.outputs.commands }}"
+        run: python3 -I scripts/ci/segv-core.py simplexmq-test core "scripts/ci/segv-commands/${{ matrix.commands }}"
 
 # =============================
 #      Resolver test job
