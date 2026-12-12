@@ -11,9 +11,7 @@ module Simplex.Messaging.Crypto.SNTRUP761.Bindings
     pattern KEMSharedKey,
     KEMKeyPair,
     sntrup761Keypair,
-    sntrup761KeypairWith,
     sntrup761Enc,
-    sntrup761EncWith,
     sntrup761Dec,
   ) where
 
@@ -62,14 +60,11 @@ pattern KEMSharedKey s <- KEMSharedKey_ s
 type KEMKeyPair = (KEMPublicKey, KEMSecretKey)
 
 sntrup761Keypair :: TVar ChaChaDRG -> IO KEMKeyPair
-sntrup761Keypair = sntrup761KeypairWith . drgRandom
-
-sntrup761KeypairWith :: (Int -> IO ScrubbedBytes) -> IO KEMKeyPair
-sntrup761KeypairWith random = retryKeyGen (10 :: Int) $ do
+sntrup761Keypair drg = retryKeyGen (10 :: Int) $ do
   ((r, pk), sk) <-
     BA.allocRet c_SNTRUP761_SECRETKEY_SIZE $ \skPtr ->
       BA.allocRet c_SNTRUP761_PUBLICKEY_SIZE $ \pkPtr ->
-        withRandom random c_SNTRUP761_KEYPAIR_RANDOM_SIZE $ c_sntrup761_keypair pkPtr skPtr
+        withRandom drg c_SNTRUP761_KEYPAIR_RANDOM_SIZE $ c_sntrup761_keypair pkPtr skPtr
   when (r /= 0) $ throwIO C.CryptoKEMKeyGenError
   pure (KEMPublicKey_ pk, KEMSecretKey sk)
   where
@@ -78,20 +73,15 @@ sntrup761KeypairWith random = retryKeyGen (10 :: Int) $ do
       | otherwise = keypair
 
 sntrup761Enc :: TVar ChaChaDRG -> KEMPublicKey -> IO (KEMCiphertext, KEMSharedKey)
-sntrup761Enc = sntrup761EncWith . drgRandom
-
-sntrup761EncWith :: (Int -> IO ScrubbedBytes) -> KEMPublicKey -> IO (KEMCiphertext, KEMSharedKey)
-sntrup761EncWith random (KEMPublicKey pk) =
+sntrup761Enc drg (KEMPublicKey pk) =
   BA.withByteArray pk $ \pkPtr ->
     bimap KEMCiphertext KEMSharedKey_
       <$> BA.allocRet
         c_SNTRUP761_SIZE
         ( \kPtr ->
             BA.alloc c_SNTRUP761_CIPHERTEXT_SIZE $ \cPtr ->
-              withRandom random c_SNTRUP761_ENC_RANDOM_SIZE (c_sntrup761_enc cPtr kPtr pkPtr) >>= checkEncStatus
+              withRandom drg c_SNTRUP761_ENC_RANDOM_SIZE $ c_sntrup761_enc cPtr kPtr pkPtr
         )
-  where
-    checkEncStatus r = when (r /= 0) $ throwIO $ userError $ "SNTRUP761 encapsulation must draw " <> show c_SNTRUP761_ENC_RANDOM_SIZE <> " bytes of randomness"
 
 sntrup761Dec :: KEMCiphertext -> KEMSecretKey -> IO KEMSharedKey
 sntrup761Dec (KEMCiphertext c) (KEMSecretKey sk) =
@@ -100,13 +90,9 @@ sntrup761Dec (KEMCiphertext c) (KEMSecretKey sk) =
       KEMSharedKey_
         <$> BA.alloc c_SNTRUP761_SIZE (\kPtr -> c_sntrup761_dec kPtr cPtr skPtr)
 
-drgRandom :: TVar ChaChaDRG -> Int -> IO ScrubbedBytes
-drgRandom drg n = atomically $ C.randomBytes' n drg
-
-withRandom :: (Int -> IO ScrubbedBytes) -> Int -> (Ptr Word8 -> IO a) -> IO a
-withRandom random n action = do
-  bytes <- random n
-  when (BA.length bytes /= n) $ throwIO $ userError $ "SNTRUP761 randomness must be " <> show n <> " bytes, got " <> show (BA.length bytes)
+withRandom :: TVar ChaChaDRG -> Int -> (Ptr Word8 -> IO a) -> IO a
+withRandom drg n action = do
+  bytes <- atomically $ C.randomBytes' @ScrubbedBytes n drg
   withMVar randomLock $ \_ -> BA.withByteArray bytes action
 
 randomLock :: MVar ()
