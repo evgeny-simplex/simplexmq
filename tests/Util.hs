@@ -17,6 +17,8 @@ import Control.Monad (replicateM, when)
 import Data.Either (partitionEithers)
 import Data.List (tails)
 import Data.String (IsString (..))
+import Data.Time.Clock (getCurrentTime)
+import Data.Time.Format.ISO8601 (iso8601Show)
 import GHC.Conc (getNumCapabilities, getNumProcessors, setNumCapabilities)
 import GHC.IO.Exception (IOException (..))
 import qualified GHC.IO.Exception as IOException
@@ -24,6 +26,7 @@ import Network.Socket (ServiceName)
 import System.Directory (createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive, removeFile)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
+import System.IO (BufferMode (..), Handle, IOMode (..), hPutStrLn, hSetBuffering, openFile)
 import System.IO.Unsafe (unsafePerformIO)
 import System.Process (callCommand)
 import System.Timeout (timeout)
@@ -135,7 +138,7 @@ instance Example a => Example (TestWrapper a) where
       tt = 300
       runTest =
         withTestEnv $
-          timeout (tt * 1000000) (evaluateExample action params hooks state) `finally` callCommand "sync" >>= \case
+          bracket_ (testEvent "start" label) (testEvent "end" label) (timeout (tt * 1000000) (evaluateExample action params hooks state) `finally` callCommand "sync") >>= \case
             Just r -> pure r
             Nothing -> throwIO $ userError $ "test timed out after " <> show tt <> " seconds"
       onTestFailure :: Bool -> ResultStatus -> IO Result
@@ -156,6 +159,18 @@ instance Example a => Example (TestWrapper a) where
 
 envCI :: IO Bool
 envCI = (Just "true" ==) <$> lookupEnv "CI"
+
+testEvents :: Handle
+testEvents = unsafePerformIO $ do
+  h <- openFile "test-events.log" AppendMode
+  hSetBuffering h LineBuffering
+  pure h
+{-# NOINLINE testEvents #-}
+
+testEvent :: HasTestEnv => String -> String -> IO ()
+testEvent event label = do
+  t <- getCurrentTime
+  hPutStrLn testEvents $ unwords [iso8601Show t, event, show (testNo ?testEnv), label]
 
 it :: (HasCallStack, Example a) => String -> (HasTestEnv => a) -> SpecWith (Arg a)
 it label action = Hspec.it label (TestWrapper label action)
