@@ -1,4 +1,4 @@
-chainq 0x4203d146f8 20000
-disas stg_upd_frame_info 48
-disas stg_marked_upd_frame_info 80
-disas stg_BLACKHOLE_info 40
+disas stg_upd_frame_info 120
+closure 0x4202d2caa0
+closure 0x4202d2ca18
+dump 0x4202d2caa0 8 24
