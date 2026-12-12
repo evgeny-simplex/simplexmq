@@ -450,11 +450,17 @@ jobs:
           ln -sf ../../../libsodium-sumo/dist/modules-sumo-esm/libsodium-sumo.mjs node_modules/libsodium-wrappers-sumo/dist/modules-sumo-esm/libsodium-sumo.mjs
           npm run build
 
+      - name: Empty the sntrup761 fixture files that the test writes
+        if: matrix.should_run == true
+        shell: bash
+        run: truncate -s 0 tests/fixtures/sntrup761/hashes.rsp tests/fixtures/sntrup761/full.rsp
+
       - name: Test
         if: matrix.should_run == true && matrix.client_postgres != true
         timeout-minutes: 120
         shell: bash
         env: &test-env
+          SNTRUP761_WRITE_FIXTURES: "1"
           PGHOST: localhost
           REDUCED: ${{ needs.maybe-release.outputs.reduced }}
           TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.tests || '' }}
