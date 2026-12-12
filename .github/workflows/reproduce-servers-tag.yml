@@ -1,0 +1,74 @@
+name: reproduce-servers-tag
+
+on:
+  push:
+    branches:
+      - ep/reproduce-servers-tag
+
+permissions:
+  contents: read
+
+env:
+  TAG: v7.2.0-ghc914-repro.1
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - name: Show runner
+        run: |
+          lsb_release -ds
+          uname -mr
+          nproc
+          free -g
+          df -h /
+          docker version --format '{{.Server.Version}}'
+          git --version
+          curl --version | head -1
+
+      - name: Show the release of the tag
+        continue-on-error: true
+        run: |
+          curl -sS -o "$RUNNER_TEMP/release.json" "https://api.github.com/repos/evgeny-simplex/simplexmq/releases/tags/$TAG"
+          python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("html_url", d.get("message"))); [print(a["name"], a["size"], a["updated_at"]) for a in d.get("assets", [])]' "$RUNNER_TEMP/release.json"
+
+      - name: Copy the script of the tag with the fork's URL
+        run: |
+          mkdir "$RUNNER_TEMP/reproduce"
+          cd "$RUNNER_TEMP/reproduce"
+          curl -fsSL -o "$RUNNER_TEMP/original.sh" "https://raw.githubusercontent.com/evgeny-simplex/simplexmq/refs/tags/$TAG/scripts/simplexmq-reproduce-builds.sh"
+          sha256sum "$RUNNER_TEMP/original.sh"
+          python3 -I - "$RUNNER_TEMP/original.sh" simplexmq-reproduce-builds.sh <<'EOF'
+          import sys
+          old = 'repo="https://github.com/simplex-chat/${repo_name}"\n'
+          new = 'repo="https://github.com/evgeny-simplex/${repo_name}"\n'
+          lines = open(sys.argv[1]).readlines()
+          assert lines.count(old) == 1
+          open(sys.argv[2], "w").write("".join(new if line == old else line for line in lines))
+          EOF
+          chmod +x simplexmq-reproduce-builds.sh
+          diff "$RUNNER_TEMP/original.sh" simplexmq-reproduce-builds.sh || :
+          ls -la
+
+      - name: Run the script
+        working-directory: ${{ runner.temp }}/reproduce
+        run: ./simplexmq-reproduce-builds.sh "$TAG"
+
+      - name: Show the results
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/reproduce
+        run: |
+          ls -la "$TAG-simplexmq" "$TAG-simplexmq/from-source" "$TAG-simplexmq/prebuilt" || :
+          cat "$TAG-simplexmq/_sha256sums" || :
+          cd "$TAG-simplexmq" || exit 0
+          sha256sum from-source/* prebuilt/* || :
+
+      - name: Upload the binaries
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: reproduce-${{ env.TAG }}
+          path: ${{ runner.temp }}/reproduce/${{ env.TAG }}-simplexmq
+          retention-days: 14
+          if-no-files-found: warn
