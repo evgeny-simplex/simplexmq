@@ -499,6 +499,33 @@ jobs:
               scripts/ci/sntrup761-c.sh /tmp/sntrup761-c ${2:-}"
           done
 
+      - name: Regenerate the files of cbits/simplex_libntruprime
+        if: *sntrup761-c-entry
+        shell: bash
+        run: |
+          scripts/libntruprime-generate.py
+          git status --porcelain --untracked-files=all -- cbits/simplex_libntruprime
+          test -z "$(git status --porcelain --untracked-files=all -- cbits/simplex_libntruprime)"
+
+      - name: Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed
+        if: *sntrup761-c-entry
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ]; then
+            git fetch -q --depth=1 origin "$BASE" || true
+          fi
+          if ! git cat-file -e "$BASE^{commit}" 2> /dev/null; then
+            git fetch -q --depth=1 origin master
+            BASE=$(git rev-parse FETCH_HEAD)
+          fi
+          if git diff --quiet "$BASE" HEAD -- 'cbits/libntruprime-*' scripts/libntruprime.sh scripts/libntruprime-generate.py; then
+            echo "cbits/libntruprime-* and the libntruprime scripts are unchanged since $BASE"
+            exit 0
+          fi
+          scripts/libntruprime.sh
+
       - name: Remove -O2 build directories
         id: remove-o2
         if: env.cache_o0 == 'true' && !cancelled() && (steps.build-postgres.outcome == 'success' || steps.build-client-postgres.outcome == 'success') && steps.build-standard.outcome != 'failure'

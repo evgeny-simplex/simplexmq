@@ -13,6 +13,7 @@ Both builds also run maybe-release and resolver (python). Tests run on every ent
 
 In both builds, the sntrup761 fixtures are also checked in C, in the ubuntu-24.04 x86-64 entry
 without the PostgreSQL agent store, after step "Check generated files" (section "sntrup761 fixtures in C").
+The libntruprime files are checked in the same entry, after these steps (section "libntruprime files").
 
 ## Required check
 
@@ -83,3 +84,23 @@ The program compares two texts with files of tests/fixtures/sntrup761, byte for 
 - kat_kem.rsp: the known-answer tests, regenerated with the NIST AES-256 CTR DRBG.
 
 The step fails on a difference.
+In the Arm container, the 32-bit Arm assembly of cryptoint is compiled; in the Thumb container, its C code.
+
+## libntruprime files
+
+The libntruprime files are checked in two steps of the ubuntu-24.04 x86-64 entry of build.yml
+without the PostgreSQL agent store:
+
+- "Regenerate the files of cbits/simplex_libntruprime", in every run.
+  scripts/libntruprime-generate.py is run, and the step fails when git shows a changed or new file in that folder.
+- "Compare the libntruprime release folder with the tarball when it, SOURCE or the scripts changed".
+  The base of the run is the pull request's base, the merge queue's base, or the commit before a push.
+  In a run without such a base commit, as a manual run and a tag push, the base is master of the run's repository.
+  Without a change of cbits/libntruprime-* or of the two scripts since the base, the step passes at once.
+  Otherwise, scripts/libntruprime.sh is run:
+  - the tarball of the URL in cbits/libntruprime-SOURCE is downloaded, and its SHA-256 is checked;
+  - the tarball is extracted to a temporary folder;
+  - the folder is compared with the release folder of cbits by `diff -r --no-dereference`.
+
+  The step fails on a difference of contents or of the file list, symbolic links included.
+  File modes are not compared.
