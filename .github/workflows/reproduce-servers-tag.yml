@@ -11,6 +11,7 @@ on:
         options:
           - tag
           - master
+          - master-proposed
         default: tag
       require_release:
         type: boolean
@@ -61,20 +62,26 @@ jobs:
         run: |
           case "$SCRIPT" in
             tag) url="https://raw.githubusercontent.com/evgeny-simplex/simplexmq/refs/tags/$TAG/scripts/simplexmq-reproduce-builds.sh" ;;
-            master) url="https://raw.githubusercontent.com/simplex-chat/simplexmq/refs/heads/master/scripts/simplexmq-reproduce-builds.sh" ;;
+            master|master-proposed) url="https://raw.githubusercontent.com/simplex-chat/simplexmq/refs/heads/master/scripts/simplexmq-reproduce-builds.sh" ;;
           esac
           echo "$url"
           mkdir "$RUNNER_TEMP/reproduce"
           cd "$RUNNER_TEMP/reproduce"
           curl -fsSL -o "$RUNNER_TEMP/original.sh" "$url"
           sha256sum "$RUNNER_TEMP/original.sh"
-          python3 -I - "$RUNNER_TEMP/original.sh" simplexmq-reproduce-builds.sh <<'EOF'
+          python3 -I - "$RUNNER_TEMP/original.sh" simplexmq-reproduce-builds.sh "$SCRIPT" <<'EOF'
           import sys
-          old = 'repo="https://github.com/simplex-chat/${repo_name}"\n'
-          new = 'repo="https://github.com/evgeny-simplex/${repo_name}"\n'
+          edits = [('repo="https://github.com/simplex-chat/${repo_name}"\n', 'repo="https://github.com/evgeny-simplex/${repo_name}"\n')]
+          if sys.argv[3] == "master-proposed":
+              edits += [
+                  ('\tgit checkout "$TAG"\n', '\tgit checkout "$TAG"\ngit submodule update --init --recursive\n'),
+                  ('\t\t--build-arg GHC=9.6.3 \\\n', ''),
+              ]
           lines = open(sys.argv[1]).readlines()
-          assert lines.count(old) == 1
-          open(sys.argv[2], "w").write("".join(new if line == old else line for line in lines))
+          for old, new in edits:
+              assert lines.count(old) == 1, old
+              lines = [new if line == old else line for line in lines]
+          open(sys.argv[2], "w").write("".join(lines))
           EOF
           chmod +x simplexmq-reproduce-builds.sh
           diff "$RUNNER_TEMP/original.sh" simplexmq-reproduce-builds.sh || :
@@ -92,6 +99,11 @@ jobs:
           cat "$TAG-simplexmq/_sha256sums" || :
           cd "$TAG-simplexmq" || exit 0
           sha256sum from-source/* prebuilt/* || :
+          for f in from-source/*; do
+            echo "$f"
+            readelf -p .comment "$f" | grep GCC || :
+            readelf -d "$f" | grep NEEDED || :
+          done
 
       - name: Upload the binaries
         if: ${{ !cancelled() }}
