@@ -552,7 +552,7 @@ jobs:
       matrix:
         os: [22.04, 24.04]
         ghc: ["9.6.4", "9.6.7"]
-        run: [full-1, full-2]
+        run: [full-3, full-4, full-5]
         include:
           - os: 22.04
             os_underscore: 22_04
