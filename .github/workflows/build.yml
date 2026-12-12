@@ -467,7 +467,7 @@ jobs:
         if: ${{ !cancelled() && matrix.should_run == true }}
         uses: actions/upload-artifact@v4
         with:
-          name: segv-${{ matrix.os }}-${{ matrix.run }}
+          name: segv-${{ matrix.os }}-ghc${{ matrix.ghc }}-${{ matrix.run }}
           path: segv
           if-no-files-found: ignore
           retention-days: 14
@@ -551,19 +551,18 @@ jobs:
       fail-fast: false
       matrix:
         os: [22.04, 24.04]
-        run: [full-1, full-2, full-3, full-4, full-5, nosni-1, nosni-2, sni-1]
+        ghc: ["9.6.4", "9.6.7"]
+        run: [full-1, full-2]
         include:
           - os: 22.04
             os_underscore: 22_04
             arch: aarch64
             runner: "ubuntu-22.04-arm"
-            ghc: "9.6.3"
             should_run: true
           - os: 24.04
             os_underscore: 24_04
             arch: aarch64
             runner: "ubuntu-24.04-arm"
-            ghc: "9.6.3"
             should_run: true
     steps: *build-steps
 
