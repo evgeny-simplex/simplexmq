@@ -540,7 +540,7 @@ jobs:
   build-reduced:
     name: "ubuntu-${{ matrix.os }}-${{ matrix.arch }}, GHC: ${{ matrix.ghc }}, ${{ matrix.run }}"
     needs: maybe-release
-    if: needs.maybe-release.outputs.reduced == 'true'
+    if: needs.maybe-release.outputs.reduced == 'true' && !startsWith(inputs.tests, 'analyze')
     permissions:
       contents: write
       packages: write
@@ -566,6 +566,43 @@ jobs:
             ghc: "9.6.3"
             should_run: true
     steps: *build-steps
+
+  segv-analyze:
+    if: startsWith(inputs.tests, 'analyze')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v3
+
+      - name: Parse input
+        id: input
+        env:
+          INPUT: ${{ inputs.tests }}
+        run: |
+          read -r _ run_id artifact commands <<< "$INPUT"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+          echo "commands=$commands" >> "$GITHUB_OUTPUT"
+
+      - name: Download crash data
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.input.outputs.artifact }}
+          run-id: ${{ steps.input.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: segv
+
+      - name: Decompress
+        run: |
+          zstd -d -q segv/core.zst -o core
+          zstd -d -q segv/simplexmq-test.zst -o simplexmq-test
+          ls -la core simplexmq-test
+
+      - name: Analyze
+        run: python3 -I scripts/ci/segv-core.py simplexmq-test core "scripts/ci/segv-commands/${{ steps.input.outputs.commands }}"
 
 # =============================
 #      Resolver test job
