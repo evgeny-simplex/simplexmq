@@ -184,6 +184,34 @@ class Analyzer:
                 return
             y = z3
 
+    def chainq(self, y, steps):
+        prev = None
+        last = None
+        for i in range(steps):
+            (yi, y1, y2) = self.words(y, 3)
+            if y2 is None or not (0x4200000000 <= y2 < 0x5200000000):
+                print("[%d] end y %#x: %s | %s | %s" % (i, y & ~7, self.short(yi), self.short(y1), self.short(y2)))
+                return
+            (zi, z1, z2, z3) = self.words(y2, 4)
+            key = y1
+            if key != prev:
+                if last is not None:
+                    print("[%d] last y %#x ind %s" % (last[0], last[1], self.short(last[2])))
+                print("[%d] y %#x: %s | %s | z %#x" % (i, y & ~7, self.short(yi), self.short(y1), y2))
+                print("    z %#x: %s | %s | %s | %s" % (y2 & ~7, self.short(zi), self.short(z1), self.short(z2), self.short(z3)))
+                if z1 is not None and 0x4200000000 <= z1 < 0x5200000000:
+                    (ti, t1, t2) = self.words(z1, 3)
+                    print("    z.ind %#x: %s | %s | %s" % (z1, self.short(ti), self.short(t1), self.short(t2)))
+                prev = key
+                last = None
+            else:
+                last = (i, y & ~7, y1)
+            if z3 is None or not (0x4200000000 <= z3 < 0x5200000000):
+                print("[%d] end z.x %s" % (i, self.short(z3)))
+                return
+            y = z3
+        print("[%d] steps exhausted at y %#x" % (steps, y & ~7))
+
     def ioref(self, addr, steps):
         for _ in range(8):
             p = addr & ~7
@@ -226,6 +254,14 @@ def main():
                 else:
                     print("no symbol " + n)
             continue
+        if cmd == "disas":
+            import capstone
+            md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+            start = names[parts[1]] if parts[1] in names else int(parts[1], 0)
+            code = a.read(start, 4 * int(parts[2]))
+            for ins in md.disasm(code, start):
+                print("%#x %-28s %s %s" % (ins.address, a.sym(ins.address), ins.mnemonic, ins.op_str))
+            continue
         if cmd == "ioref":
             if parts[1] in names:
                 a.ioref(names[parts[1]], int(parts[2]))
@@ -251,6 +287,8 @@ def main():
                 a.closure(x)
         elif cmd == "chain":
             a.chain(args[0], args[1])
+        elif cmd == "chainq":
+            a.chainq(args[0], args[1])
         sys.stdout.flush()
 
 

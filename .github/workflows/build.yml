@@ -612,7 +612,10 @@ jobs:
           ls -la core simplexmq-test
 
       - name: Analyze
-        run: python3 -I scripts/ci/segv-core.py simplexmq-test core "scripts/ci/segv-commands/${{ matrix.commands }}"
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q capstone
+          "$RUNNER_TEMP/venv/bin/python" -I scripts/ci/segv-core.py simplexmq-test core "scripts/ci/segv-commands/${{ matrix.commands }}"
 
 # =============================
 #      Resolver test job
