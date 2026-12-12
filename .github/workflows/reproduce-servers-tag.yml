@@ -1,15 +1,26 @@
 name: reproduce-servers-tag
 
 on:
-  push:
-    branches:
-      - ep/reproduce-servers-tag
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        default: v7.2.0-ghc914-repro.1
+      script:
+        type: choice
+        options:
+          - tag
+          - master
+        default: tag
+      require_release:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 env:
-  TAG: v7.2.0-ghc914-repro.1
+  TAG: ${{ inputs.tag }}
 
 jobs:
   reproduce:
@@ -27,17 +38,35 @@ jobs:
           git --version
           curl --version | head -1
 
-      - name: Show the release of the tag
-        continue-on-error: true
+      - name: Check the release of the tag
+        continue-on-error: ${{ !inputs.require_release }}
         run: |
           curl -sS -o "$RUNNER_TEMP/release.json" "https://api.github.com/repos/evgeny-simplex/simplexmq/releases/tags/$TAG"
-          python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("html_url", d.get("message"))); [print(a["name"], a["size"], a["updated_at"]) for a in d.get("assets", [])]' "$RUNNER_TEMP/release.json"
+          python3 -I - "$RUNNER_TEMP/release.json" <<'EOF'
+          import json, sys
+          release = json.load(open(sys.argv[1]))
+          print(release.get("html_url", release.get("message")))
+          assets = {a["name"]: a for a in release.get("assets", [])}
+          for a in assets.values():
+              print(a["name"], a["size"], a["state"], a["updated_at"], a.get("digest"))
+          names = [f"{app}-ubuntu-{os}-x86-64" for os in ("22_04", "24_04") for app in ("smp-server-postgres", "smp-server", "xftp-server", "ntf-server", "xftp")]
+          missing = [n for n in names if assets.get(n, {}).get("state") != "uploaded"]
+          print("missing:", " ".join(missing) or "none")
+          sys.exit(1 if missing else 0)
+          EOF
 
-      - name: Copy the script of the tag with the fork's URL
+      - name: Copy the script with the fork's URL
+        env:
+          SCRIPT: ${{ inputs.script }}
         run: |
+          case "$SCRIPT" in
+            tag) url="https://raw.githubusercontent.com/evgeny-simplex/simplexmq/refs/tags/$TAG/scripts/simplexmq-reproduce-builds.sh" ;;
+            master) url="https://raw.githubusercontent.com/simplex-chat/simplexmq/refs/heads/master/scripts/simplexmq-reproduce-builds.sh" ;;
+          esac
+          echo "$url"
           mkdir "$RUNNER_TEMP/reproduce"
           cd "$RUNNER_TEMP/reproduce"
-          curl -fsSL -o "$RUNNER_TEMP/original.sh" "https://raw.githubusercontent.com/evgeny-simplex/simplexmq/refs/tags/$TAG/scripts/simplexmq-reproduce-builds.sh"
+          curl -fsSL -o "$RUNNER_TEMP/original.sh" "$url"
           sha256sum "$RUNNER_TEMP/original.sh"
           python3 -I - "$RUNNER_TEMP/original.sh" simplexmq-reproduce-builds.sh <<'EOF'
           import sys
@@ -68,7 +97,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: reproduce-${{ env.TAG }}
+          name: reproduce-${{ env.TAG }}-${{ inputs.script }}
           path: ${{ runner.temp }}/reproduce/${{ env.TAG }}-simplexmq
           retention-days: 14
           if-no-files-found: warn
