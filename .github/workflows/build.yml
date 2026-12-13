@@ -526,6 +526,24 @@ jobs:
           fi
           scripts/libntruprime.sh
 
+      - name: Check the libntruprime code with its own tests on x86-64
+        if: *sntrup761-c-entry
+        shell: bash
+        run: scripts/ci/libntruprime-test.sh "$RUNNER_TEMP/libntruprime-test"
+
+      - name: Check the libntruprime code with its own tests on i686 and armv7 in Debian containers
+        if: *sntrup761-c-entry
+        shell: bash
+        run: |
+          for target in "linux/386" "linux/arm/v7 -marm" "linux/arm/v7 -mthumb"; do
+            set -- $target
+            echo "== $target"
+            docker run --rm --platform "$1" -v "$PWD:/src" -w /src debian:bookworm bash -ec "
+              apt-get update -qq
+              apt-get install -qq -y --no-install-recommends gcc libc6-dev libssl-dev > /dev/null
+              scripts/ci/libntruprime-test.sh /tmp/libntruprime-test ${2:-}"
+          done
+
       - name: Remove -O2 build directories
         id: remove-o2
         if: env.cache_o0 == 'true' && !cancelled() && (steps.build-postgres.outcome == 'success' || steps.build-client-postgres.outcome == 'success') && steps.build-standard.outcome != 'failure'
