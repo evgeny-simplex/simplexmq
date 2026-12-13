@@ -504,7 +504,7 @@ jobs:
         if: *sntrup761-c-entry
         shell: bash
         env:
-          BASE: 715a19b9b19c16ca33a7c6e1639765542e450c72
+          BASE: 62ae671d0b7be139d03fc686d0e837f290293f77
         run: |
           if [ -n "$BASE" ]; then
             git fetch -q --depth=1 origin "$BASE" || true
