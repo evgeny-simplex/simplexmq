@@ -504,7 +504,7 @@ jobs:
         if: *sntrup761-c-entry
         shell: bash
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          BASE: 715a19b9b19c16ca33a7c6e1639765542e450c72
         run: |
           if [ -n "$BASE" ]; then
             git fetch -q --depth=1 origin "$BASE" || true
