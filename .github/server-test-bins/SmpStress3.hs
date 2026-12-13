@@ -46,6 +46,7 @@ import Simplex.Messaging.Protocol
     SubscriptionMode (..),
     pattern NoEntity,
   )
+import System.Directory (doesFileExist)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
 import System.IO
@@ -195,6 +196,23 @@ newSampler = do
         t <- epochMs
         atomicModifyIORef' samples $ \xs -> ((ph, t, us) : xs, ())
   pure (samples, sample)
+
+pinger :: Env -> Lat -> FilePath -> Double -> [SMPClient] -> IO ()
+pinger env l f rate = go . cycle
+  where
+    period = round (1_000_000 / rate) :: Int
+    go [] = pure ()
+    go cs@(c : rest) =
+      doesFileExist f >>= \case
+        True -> do
+          void $ forkIO $ do
+            t <- nowNs
+            runExceptT (sendProtocolCommand c NRMBackground Nothing NoEntity (Cmd SIdleClient PING)) >>= \case
+              Right _ -> usSince t >>= recordLat l >> incr (counter env "pings")
+              Left e -> incr (counter env "ping_err") >> writeIORef (lastErr env) ("HELD PING " <> classify e)
+          threadDelay period
+          go rest
+        False -> threadDelay 100_000 >> go cs
 
 writeSamples :: FilePath -> IORef [Sample] -> IO ()
 writeSamples out samples = do
@@ -438,14 +456,17 @@ runConn kv = do
   let afterChurn = M.findWithDefault "close" "afterChurn" kv
   closeWait <- opt kv "closeWait" (60 :: Int)
   heldMax <- opt kv "heldMax" (120 :: Int)
-  env <- newEnv ["opened", "open_err", "churned", "churn_err", "disconnects"]
+  pingRate <- opt kv "pingRate" (0 :: Double)
+  let pingFile = M.lookup "pingFile" kv
+  env <- newEnv ["opened", "open_err", "churned", "churn_err", "disconnects", "pings", "ping_err"]
   latOpen <- newLatSet (lats env) "open_connect"
   latChurn <- newLatSet (lats env) "churn_connect"
   latPing <- newLatSet (lats env) "churn_ping"
+  latHeldPing <- newLatSet (lats env) "held_ping"
   (samples, sample) <- newSampler
   g <- C.newRandom
-  say $ "START conn idle=" <> show idle <> " conc=" <> show conc <> " hold=" <> show hold <> " churn=" <> show churn <> " churnConc=" <> show churnConc <> " afterChurn=" <> afterChurn <> " closeWait=" <> show closeWait <> " heldMax=" <> show heldMax
-  _ <- forkIO $ reporter out env ["open_connect", "churn_connect", "churn_ping"]
+  say $ "START conn idle=" <> show idle <> " conc=" <> show conc <> " hold=" <> show hold <> " churn=" <> show churn <> " churnConc=" <> show churnConc <> " afterChurn=" <> afterChurn <> " closeWait=" <> show closeWait <> " heldMax=" <> show heldMax <> " pingRate=" <> show pingRate <> " pingFile=" <> maybe "none" id pingFile
+  _ <- forkIO $ reporter out env ["open_connect", "churn_connect", "churn_ping", "held_ping"]
   let waitFor :: Int -> IO Bool -> IO Bool
       waitFor n p = do
         ok <- p
@@ -510,6 +531,9 @@ runConn kv = do
   case afterChurn of
     "held" -> do
       setPhase env "held"
+      forM_ pingFile $ \f -> when (pingRate > 0 && not (null cs)) $ do
+        l <- newLat latHeldPing
+        void $ forkIO $ pinger env l f pingRate cs
       okh <- waitFor (heldMax * 50) ((>= idle) <$> readIORef (counter env "disconnects"))
       th1 <- nowNs
       hd <- readIORef (counter env "disconnects")
