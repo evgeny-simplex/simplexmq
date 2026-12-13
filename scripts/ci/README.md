@@ -13,6 +13,7 @@ Both builds also run maybe-release and resolver (python). Tests run on every ent
 
 In both builds, the sntrup761 fixtures are also checked in C, in the ubuntu-24.04 x86-64 entry
 without the PostgreSQL agent store, after step "Check generated files" (section "sntrup761 fixtures in C").
+Then libntruprime's own tests are run on the compiled libntruprime code (section "libntruprime's tests").
 The libntruprime files are checked in the same entry, after these steps (section "libntruprime files").
 
 ## Required check
@@ -85,6 +86,32 @@ The program compares two texts with files of tests/fixtures/sntrup761, byte for 
 
 The step fails on a difference.
 In the Arm container, the 32-bit Arm assembly of cryptoint is compiled; in the Thumb container, its C code.
+
+## libntruprime's tests
+
+Two steps of the same entry, after the steps of section "sntrup761 fixtures in C", run scripts/ci/libntruprime-test.sh
+on the same platforms:
+
+- "Check the libntruprime code with its own tests on x86-64", on the runner;
+- "Check the libntruprime code with its own tests on i686 and armv7 in Debian containers",
+  in a container per platform, as in that section.
+
+The script compiles the library as scripts/ci/sntrup761-c.sh does, without the fixtures program,
+and links it with these tests of the release folder:
+
+- `command/ntruprime-test.c`: `main`, the checksums, the known random bytes and the test of `crypto_verify`;
+- `command/ntruprime-test_<operation>_<primitive>.c` of each primitive of cbits/simplex_libntruprime
+  and of `crypto_kem/sntrup761`.
+
+The tests include `ntruprime.h`, written by the script:
+
+- a primitive of cbits/simplex_libntruprime: its header there, with the prefix `crypto_` replaced by `ntruprime_`;
+- `crypto_kem/sntrup761`: the functions of sntrup761.h, with the randomness of a call drawn by the test's `randombytes`;
+- each other primitive of the `api` file: no implementation, and its test is skipped.
+
+The test of each primitive is run in its own process, as many at once as there are processors.
+The compiled library is tested as the selected implementation, at the buffer offsets of the release.
+The step fails when a test of the release fails, as when a checksum or a precomputed test vector differs.
 
 ## libntruprime files
 
