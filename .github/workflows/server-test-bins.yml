@@ -74,6 +74,23 @@ jobs:
           cabal --version >> toolchain.txt
           cat commit.txt toolchain.txt sha256.txt smp-server.rts-info.txt smp-server.version.txt xftp-server.version.txt
 
+      - name: Download load client source
+        if: matrix.label == 'Bc'
+        run: |
+          mkdir -p client-src
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/server-test-bins/SmpStress3.hs" -o client-src/SmpStress3.hs
+
+      - name: Build load client
+        if: matrix.label == 'Bc'
+        shell: docker exec -t builder sh -eu {0}
+        run: |
+          mkdir -p /tmp/cbuild
+          cabal exec -- ghc -O2 -threaded -rtsopts -Wall -Wno-name-shadowing -Wno-unused-imports -package array -package random -outputdir /tmp/cbuild /project/client-src/SmpStress3.hs -o /out/smp-stress3
+          strip /out/smp-stress3
+          cd /out
+          sha256sum smp-stress3 >> sha256.txt
+          cat sha256.txt
+
       - name: Copy binaries from container
         run: docker cp builder:/out ./out-${{ matrix.label }}
 
