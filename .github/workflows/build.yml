@@ -250,7 +250,7 @@ jobs:
 
       - name: Restore build directories from cache
         id: restore-build
-        if: matrix.should_run == true && env.release != 'true'
+        if: false
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -338,7 +338,7 @@ jobs:
 
       - name: Build everything else (standard)
         id: build-standard
-        if: matrix.should_run == true && matrix.client_postgres != true && needs.maybe-release.outputs.reduced != 'true'
+        if: matrix.should_run == true && matrix.client_postgres != true
         shell: docker exec -t builder sh -eu {0}
         run: |
           cabal build --jobs=$(nproc) ${{ env.ghc_options }}
@@ -411,7 +411,7 @@ jobs:
           key: ${{ steps.keys.outputs.deps }}-${{ env.branch }}-${{ steps.hash-deps.outputs.hash }}
 
       - name: Save build directories to cache
-        if: matrix.should_run == true && env.release != 'true' && steps.restore-build.outputs.cache-hit != 'true'
+        if: false
         uses: actions/cache/save@v4
         with:
           path: |
