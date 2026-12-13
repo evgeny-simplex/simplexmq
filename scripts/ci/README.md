@@ -13,7 +13,7 @@ Both builds also run maybe-release and resolver (python). Tests run on every ent
 
 In both builds, the sntrup761 fixtures are also checked in C, in the ubuntu-24.04 x86-64 entry
 without the PostgreSQL agent store, after step "Check generated files" (section "sntrup761 fixtures in C").
-Then libntruprime's own tests are run on the compiled libntruprime code (section "libntruprime's tests").
+Then libntruprime's own tests are run on the compiled libntruprime code if it changed (section "libntruprime's tests").
 The libntruprime files are checked in the same entry, after these steps (section "libntruprime files").
 
 ## Required check
@@ -89,8 +89,13 @@ In the Arm container, the 32-bit Arm assembly of cryptoint is compiled; in the T
 
 ## libntruprime's tests
 
-Two steps of the same entry, after the steps of section "sntrup761 fixtures in C", run scripts/ci/libntruprime-test.sh
-on the same platforms:
+After the steps of section "sntrup761 fixtures in C", step "Find changes of the libntruprime code and its tests
+since the base" of the same entry compares the base of the run with the run's commit.
+The base is the pull request's base, the merge queue's base, or the commit before a push.
+The compared paths are `cbits/sntrup761.*`, `cbits/sha512.*`, `cbits/simplex_libntruprime`, `cbits/libntruprime-*`,
+`simplexmq.cabal` and `scripts/ci/libntruprime-test.sh`.
+In a run without a base commit, as a manual run and a tag push, or with a change of these paths,
+two steps run scripts/ci/libntruprime-test.sh on the same platforms; otherwise they are skipped:
 
 - "Check the libntruprime code with its own tests on x86-64", on the runner;
 - "Check the libntruprime code with its own tests on i686 and armv7 in Debian containers",
