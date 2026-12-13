@@ -19,5 +19,5 @@ void crypto_encode(unsigned char *s,const void *v)
     *s++ = x;
   }
   x = *f++ + 1;
-  *s++ = x;
+  *s++ = x ^ 1;
 }
