@@ -1,0 +1,24 @@
+name: fourmolu-check
+
+on:
+  push:
+    branches:
+      - ep/ghc914-warnings-fourmolu
+
+jobs:
+  fourmolu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download fourmolu
+        run: |
+          curl -fsSL -o fourmolu.zip https://github.com/fourmolu/fourmolu/releases/download/v0.21.0.0/fourmolu-0.21.0.0-linux-x86_64.zip
+          unzip -j fourmolu.zip -d /tmp/fourmolu
+          chmod +x /tmp/fourmolu/fourmolu
+          /tmp/fourmolu/fourmolu --version
+
+      - name: Format changed lines
+        run: python3 .github/fourmolu_changed.py 84df07c6 HEAD~1 /tmp/fourmolu/fourmolu
