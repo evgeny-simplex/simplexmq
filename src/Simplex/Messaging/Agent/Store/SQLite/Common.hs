@@ -27,13 +27,16 @@ import Control.Concurrent.STM (retry)
 import Data.ByteArray (ScrubbedBytes)
 import qualified Data.ByteArray as BA
 import Data.ByteString (ByteString)
+import qualified Data.Text as T
 import Database.SQLite.Simple (SQLError)
 import qualified Database.SQLite.Simple as SQL
 import Database.SQLite3.Bindings
 import Foreign.Ptr
+import GHC.Clock (getMonotonicTimeNSec)
 import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
 import Simplex.Messaging.Agent.Store.SQLite.Util
 import Simplex.Messaging.Util (ifM, unlessM)
+import System.FilePath (takeFileName)
 import qualified UnliftIO.Exception as E
 import UnliftIO.MVar
 import UnliftIO.STM
@@ -73,7 +76,14 @@ data SQLiteFuncPtrs
   | SQLiteAggrPtrs {stepPtr :: FunPtr SQLiteFunc, finalPtr :: FunPtr SQLiteFuncFinal}
 
 withConnectionPriority :: DBStore -> Bool -> (DB.Connection -> IO a) -> IO a
-withConnectionPriority DBStore {dbSem, dbConnection} priority action
+withConnectionPriority st@DBStore {dbFilePath} priority action = case DB.dbTrace of
+  Nothing -> withConnectionPriority_ st priority action
+  Just tr -> do
+    tReq <- getMonotonicTimeNSec
+    withConnectionPriority_ st priority $ DB.traceTxn tr (T.pack $ takeFileName dbFilePath) priority tReq . action
+
+withConnectionPriority_ :: DBStore -> Bool -> (DB.Connection -> IO a) -> IO a
+withConnectionPriority_ DBStore {dbSem, dbConnection} priority action
   | priority = E.bracket_ signal release $ withMVar dbConnection action
   | otherwise = lowPriority
   where
@@ -106,7 +116,7 @@ withTransactionPriority :: DBStore -> Bool -> (DB.Connection -> IO a) -> IO a
 withTransactionPriority st@DBStore {dbClosed} priority action = withConnectionPriority st priority $ \db ->
   ifM (readTVarIO dbClosed) (fail "withTransaction: database closed") (dbBusyLoop $ transaction db)
   where
-    transaction db@DB.Connection {conn} = SQL.withImmediateTransaction conn $ action db
+    transaction db@DB.Connection {conn} = SQL.withImmediateTransaction conn $ DB.traceAction $ action db
 
 -- isolation for agent transactions; postgresql-simple is not a dependency of SQLite builds
 data IsolationLevel = RepeatableRead

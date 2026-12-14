@@ -3,6 +3,8 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StrictData #-}
 {-# LANGUAGE TemplateHaskell #-}
 
@@ -24,27 +26,46 @@ module Simplex.Messaging.Agent.Store.SQLite.DB
     query_,
     blobFieldDecoder,
     fromTextField_,
+    DBTrace,
+    dbTrace,
+    traceTxn,
+    traceAction,
   )
 where
 
+import Control.Concurrent (ThreadId, forkIO, myThreadId)
 import Control.Concurrent.STM
 import Control.Exception
-import Control.Monad (when)
+import Control.Monad (forever, when)
+import Crypto.Hash (Digest, MD5, hash)
 import qualified Data.Aeson.TH as J
+import Data.ByteArray.Encoding (Base (Base16), convertToBase)
 import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import Data.IORef
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Text.Encoding (decodeLatin1, encodeUtf8)
+import qualified Data.Text.IO as TIO
 import Data.Time (diffUTCTime, getCurrentTime)
 import Data.Typeable (Typeable)
-import Database.SQLite.Simple (FromRow, ResultError (..), Query, SQLData (..), SQLError, ToRow)
+import Data.Word (Word64)
+import Database.SQLite.Simple (FromRow, ResultError (..), Query, SQLData (..), SQLError, ToRow (..))
 import qualified Database.SQLite.Simple as SQL
 import Database.SQLite.Simple.FromField (FieldParser, FromField (..), returnError)
 import Database.SQLite.Simple.Internal (Field (..))
 import Database.SQLite.Simple.Ok (Ok (Ok))
 import Database.SQLite.Simple.ToField (ToField (..))
+import GHC.Clock (getMonotonicTimeNSec)
+import System.Directory (createDirectoryIfMissing)
+import System.Environment (lookupEnv)
+import System.FilePath ((</>))
+import System.IO (IOMode (..), hFlush, openFile)
+import System.IO.Unsafe (unsafePerformIO)
 import Simplex.Messaging.Parsers (defaultJSON)
 import Simplex.Messaging.TMap (TMap)
 import qualified Simplex.Messaging.TMap as TM
@@ -117,24 +138,105 @@ close :: Connection -> IO ()
 close = SQL.close . conn
 
 execute :: ToRow q => Connection -> Query -> q -> IO ()
-execute c sql = timeIt c sql . SQL.execute (conn c) sql
+execute c sql q = traceStmt sql (toRow q) $ timeIt c sql $ SQL.execute (conn c) sql q
 {-# INLINE execute #-}
 
 execute_ :: Connection -> Query -> IO ()
-execute_ c sql = timeIt c sql $ SQL.execute_ (conn c) sql
+execute_ c sql = traceStmt sql [] $ timeIt c sql $ SQL.execute_ (conn c) sql
 {-# INLINE execute_ #-}
 
 executeMany :: ToRow q => Connection -> Query -> [q] -> IO ()
-executeMany c sql = timeIt c sql . SQL.executeMany (conn c) sql
+executeMany c sql qs = traceStmt sql (concatMap toRow qs) $ timeIt c sql $ SQL.executeMany (conn c) sql qs
 {-# INLINE executeMany #-}
 
 query :: (ToRow q, FromRow r) => Connection -> Query -> q -> IO [r]
-query c sql = timeIt c sql . SQL.query (conn c) sql
+query c sql q = traceStmt sql (toRow q) $ timeIt c sql $ SQL.query (conn c) sql q
 {-# INLINE query #-}
 
 query_ :: FromRow r => Connection -> Query -> IO [r]
-query_ c sql = timeIt c sql $ SQL.query_ (conn c) sql
+query_ c sql = traceStmt sql [] $ timeIt c sql $ SQL.query_ (conn c) sql
 {-# INLINE query_ #-}
+
+data DBTrace = DBTrace
+  { traceQueue :: TQueue Text,
+    traceSeq :: IORef Int64,
+    traceTxns :: IORef (Map ThreadId [Int64]),
+    traceSeen :: IORef (S.Set Text)
+  }
+
+dbTrace :: Maybe DBTrace
+dbTrace = unsafePerformIO $
+  lookupEnv "SIMPLEX_DB_TRACE" >>= \case
+    Just dir | not (null dir) -> do
+      createDirectoryIfMissing True dir
+      t0 <- getMonotonicTimeNSec
+      h <- openFile (dir </> ("db-trace-" <> show t0 <> ".tsv")) WriteMode
+      traceQueue <- newTQueueIO
+      traceSeq <- newIORef 0
+      traceTxns <- newIORef M.empty
+      traceSeen <- newIORef S.empty
+      _ <- forkIO $ forever $ do
+        ls <- atomically $ (:) <$> readTQueue traceQueue <*> flushTQueue traceQueue
+        mapM_ (TIO.hPutStrLn h) ls
+        hFlush h
+      pure $ Just DBTrace {traceQueue, traceSeq, traceTxns, traceSeen}
+    _ -> pure Nothing
+{-# NOINLINE dbTrace #-}
+
+emit :: DBTrace -> [Text] -> IO ()
+emit DBTrace {traceQueue} = atomically . writeTQueue traceQueue . T.intercalate "\t"
+
+hashHex :: ByteString -> Text
+hashHex = decodeLatin1 . BS.take 16 . convertToBase Base16 . (hash :: ByteString -> Digest MD5)
+
+traceTxn :: DBTrace -> Text -> Bool -> Word64 -> IO a -> IO a
+traceTxn tr@DBTrace {traceSeq, traceTxns} store priority tReq a = do
+  tAcq <- getMonotonicTimeNSec
+  tid <- myThreadId
+  n <- atomicModifyIORef' traceSeq $ \i -> (i + 1, i + 1)
+  atomicModifyIORef' traceTxns $ \m -> (M.insertWith (++) tid [n] m, ())
+  let done res = do
+        tRel <- getMonotonicTimeNSec
+        atomicModifyIORef' traceTxns $ \m -> (M.update (\ns -> if length ns > 1 then Just (drop 1 ns) else Nothing) tid m, ())
+        emit tr ["T", tshow n, store, if priority then "1" else "0", T.drop 9 (tshow tid), tshow tReq, tshow tAcq, tshow tRel, res]
+  r <- a `onException` done "err"
+  done "ok"
+  pure r
+
+traceAction :: IO a -> IO a
+traceAction a = case dbTrace of
+  Nothing -> a
+  Just tr -> do
+    n <- currentTxn tr
+    t0 <- getMonotonicTimeNSec
+    r <- a
+    t1 <- getMonotonicTimeNSec
+    emit tr ["A", tshow n, tshow t0, tshow t1]
+    pure r
+
+currentTxn :: DBTrace -> IO Int64
+currentTxn DBTrace {traceTxns} = do
+  tid <- myThreadId
+  (\case Just (n : _) -> n; _ -> 0) . M.lookup tid <$> readIORef traceTxns
+
+traceStmt :: Query -> [SQLData] -> IO a -> IO a
+traceStmt sql ps a = case dbTrace of
+  Nothing -> a
+  Just tr@DBTrace {traceSeen} -> do
+    t0 <- getMonotonicTimeNSec
+    let stmt res = do
+          t1 <- getMonotonicTimeNSec
+          n <- currentTxn tr
+          let text = SQL.fromQuery sql
+              qh = hashHex $ encodeUtf8 text
+              ph = if null ps then "" else hashHex $ encodeUtf8 $ tshow ps
+              verb = T.toUpper $ T.takeWhile (`notElem` (" \n\t(" :: String)) $ T.stripStart text
+          new <- atomicModifyIORef' traceSeen $ \s -> if S.member qh s then (s, False) else (S.insert qh s, True)
+          when new $ emit tr ["Q", qh, T.unwords $ T.words text]
+          emit tr ["S", tshow n, tshow t0, tshow (t1 - t0), verb, qh, ph, res]
+    r <- a `onException` stmt "err"
+    stmt "ok"
+    pure r
 
 blobFieldDecoder :: Typeable k => (ByteString -> Either String k) -> FieldParser k
 blobFieldDecoder dec = \case
