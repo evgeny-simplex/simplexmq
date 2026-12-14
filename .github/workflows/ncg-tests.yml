@@ -19,8 +19,8 @@ env:
 
 jobs:
   tests:
-    name: simplexmq-test, ${{ matrix.variant }}, macos-latest aarch64
-    runs-on: macos-latest
+    name: simplexmq-test, ${{ matrix.variant }}, macos-26 aarch64
+    runs-on: macos-26
     timeout-minutes: 355
     strategy:
       fail-fast: false
