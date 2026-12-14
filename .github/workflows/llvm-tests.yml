@@ -1,9 +1,11 @@
 name: llvm-tests
 
 on:
-  push:
-    branches:
-      - ep/core-size-llvm-tests
+  workflow_dispatch:
+    inputs:
+      codegens:
+        description: code generators to test, a JSON list of llvm and ncg
+        default: '["llvm", "ncg"]'
 
 permissions:
   contents: read
@@ -23,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        codegen: [llvm, ncg]
+        codegen: ${{ fromJSON(inputs.codegens) }}
     steps:
       - name: Clone project
         uses: actions/checkout@v3
