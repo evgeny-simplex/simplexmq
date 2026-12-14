@@ -1,9 +1,6 @@
 name: ncg-tests
 
 on:
-  push:
-    branches:
-      - ep/core-size-ncg-tests
   workflow_dispatch:
     inputs:
       variants:
