@@ -1,0 +1,167 @@
+name: llvm-tests
+
+on:
+  push:
+    branches:
+      - ep/core-size-llvm-tests
+
+permissions:
+  contents: read
+
+env:
+  GHC_VER: 9.14.2
+  CABAL_VER: 3.16.1.0
+  OPENSSL_DIR: /opt/homebrew/opt/openssl@3.0
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
+jobs:
+  tests:
+    name: simplexmq-test, ${{ matrix.codegen }}, macos-latest aarch64
+    runs-on: macos-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        codegen: [llvm, ncg]
+    steps:
+      - name: Clone project
+        uses: actions/checkout@v3
+        with:
+          submodules: recursive
+
+      - name: Show runner
+        run: |
+          sw_vers
+          sysctl -n hw.ncpu hw.memsize
+          df -h /
+
+      - name: Point Command Line Tools SDK to Xcode SDK
+        run: sudo ln -sfn "$(xcrun --sdk macosx --show-sdk-path)" /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+
+      - name: Setup Haskell
+        id: setup
+        uses: simplex-chat/setup-haskell-action@v2
+        with:
+          ghc-version: ${{ env.GHC_VER }}
+          cabal-version: ${{ env.CABAL_VER }}
+
+      - name: Install OpenSSL
+        run: brew install openssl@3.0
+
+      - name: Prepare cabal.project.local
+        run: |
+          {
+            echo "package simplexmq"
+            echo "    extra-include-dirs: $OPENSSL_DIR/include"
+            echo "    extra-lib-dirs: $OPENSSL_DIR/lib"
+            echo ""
+            echo "package direct-sqlcipher"
+            echo "    extra-include-dirs: $OPENSSL_DIR/include"
+            echo "    extra-lib-dirs: $OPENSSL_DIR/lib"
+            echo "    flags: +openssl"
+          } >> cabal.project.local
+
+      - name: Install LLVM 19 and select it for all packages
+        if: matrix.codegen == 'llvm'
+        run: |
+          brew install llvm@19
+          llvm=$(brew --prefix llvm@19)/bin
+          llc="$RUNNER_TEMP/llc-apple-a7"
+          cat > "$llc" <<EOF
+          #!/bin/bash
+          args=()
+          for arg in "\$@"; do
+            case "\$arg" in
+              -mcpu=*|-mattr=*) ;;
+              *) args+=("\$arg") ;;
+            esac
+          done
+          exec $llvm/llc "\${args[@]}" -mcpu=apple-a7
+          EOF
+          chmod +x "$llc"
+          cat "$llc"
+          "$llvm/opt" --version
+          "$llc" --version
+          "$llvm/clang" --version
+          {
+            echo ""
+            echo "package *"
+            echo "    ghc-options: -fllvm -dno-llvm-mangler -pgmlo$llvm/opt -pgmlc$llc -pgmlas$llvm/clang"
+          } >> cabal.project.local
+
+      - name: Show cabal.project.local
+        run: cat cabal.project.local
+
+      - name: Restore build from cache
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cabal-store }}
+            dist-newstyle
+          key: llvm-tests-${{ matrix.codegen }}-${{ github.sha }}
+          restore-keys: llvm-tests-${{ matrix.codegen }}-
+
+      - name: Build tests
+        timeout-minutes: 300
+        run: |
+          started=$SECONDS
+          cabal update
+          cabal build -j --enable-tests simplexmq-test
+          echo "built in $(((SECONDS - started) / 60)) min"
+
+      - name: Save build to cache
+        if: ${{ !cancelled() && steps.restore.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cabal-store }}
+            dist-newstyle
+          key: llvm-tests-${{ matrix.codegen }}-${{ github.sha }}
+
+      - name: Code generator of the objects
+        env:
+          STORE: ${{ steps.setup.outputs.cabal-store }}
+        run: |
+          build=dist-newstyle/build/aarch64-osx/ghc-$GHC_VER/simplexmq-$(sed -n 's/^version: *//p' simplexmq.cabal)/build
+          for o in "$build"/Simplex/Messaging/Protocol.o "$build"/Simplex/Messaging/Protocol.dyn_o "$build"/Simplex/Messaging/Crypto.o; do
+            echo "== $o"
+            otool -hv "$o"
+            echo "alt-entry symbols: $(nm -m "$o" | grep -c '\[alt entry\]' || true)"
+          done
+          tmp=$(mktemp -d)
+          for lib in vector tls; do
+            a=$(find "$STORE" -name "libHS$lib-[0-9]*.a" -print -quit)
+            echo "== $a"
+            (cd "$tmp" && ar x "$a")
+            for o in "$tmp"/*.o; do
+              otool -hv "$o" | tail -1
+            done | sort | uniq -c
+            rm -f "$tmp"/*.o
+          done
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build xftp-web for tests
+        working-directory: xftp-web
+        run: |
+          npm install
+          ln -sf ../../../libsodium-sumo/dist/modules-sumo-esm/libsodium-sumo.mjs node_modules/libsodium-wrappers-sumo/dist/modules-sumo-esm/libsodium-sumo.mjs
+          npm run build
+
+      - name: Test
+        timeout-minutes: 150
+        env:
+          TESTS: /
+        run: |
+          ulimit -n 10240
+          openssl version
+          scripts/ci/run-tests.sh "$(cabal list-bin simplexmq-test)" --skip "/XRCP/Multicast discovery/should find paired host and connect/"
+
+      - name: Check generated files
+        if: ${{ !cancelled() }}
+        run: git diff --exit-code
