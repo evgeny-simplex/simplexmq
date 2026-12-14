@@ -161,7 +161,8 @@ data DBTrace = DBTrace
   { traceQueue :: TQueue Text,
     traceSeq :: IORef Int64,
     traceTxns :: IORef (Map ThreadId [Int64]),
-    traceSeen :: IORef (S.Set Text)
+    traceSeen :: IORef (S.Set Text),
+    traceSelf :: IORef (Map Int64 Word64)
   }
 
 dbTrace :: Maybe DBTrace
@@ -175,11 +176,12 @@ dbTrace = unsafePerformIO $
       traceSeq <- newIORef 0
       traceTxns <- newIORef M.empty
       traceSeen <- newIORef S.empty
+      traceSelf <- newIORef M.empty
       _ <- forkIO $ forever $ do
         ls <- atomically $ (:) <$> readTQueue traceQueue <*> flushTQueue traceQueue
         mapM_ (TIO.hPutStrLn h) ls
         hFlush h
-      pure $ Just DBTrace {traceQueue, traceSeq, traceTxns, traceSeen}
+      pure $ Just DBTrace {traceQueue, traceSeq, traceTxns, traceSeen, traceSelf}
     _ -> pure Nothing
 {-# NOINLINE dbTrace #-}
 
@@ -190,7 +192,7 @@ hashHex :: ByteString -> Text
 hashHex = decodeLatin1 . BS.take 16 . convertToBase Base16 . (hash :: ByteString -> Digest MD5)
 
 traceTxn :: DBTrace -> Text -> Bool -> Word64 -> IO a -> IO a
-traceTxn tr@DBTrace {traceSeq, traceTxns} store priority tReq a = do
+traceTxn tr@DBTrace {traceSeq, traceTxns, traceSelf} store priority tReq a = do
   tAcq <- getMonotonicTimeNSec
   tid <- myThreadId
   n <- atomicModifyIORef' traceSeq $ \i -> (i + 1, i + 1)
@@ -198,7 +200,8 @@ traceTxn tr@DBTrace {traceSeq, traceTxns} store priority tReq a = do
   let done res = do
         tRel <- getMonotonicTimeNSec
         atomicModifyIORef' traceTxns $ \m -> (M.update (\ns -> if length ns > 1 then Just (drop 1 ns) else Nothing) tid m, ())
-        emit tr ["T", tshow n, store, if priority then "1" else "0", T.drop 9 (tshow tid), tshow tReq, tshow tAcq, tshow tRel, res]
+        self <- atomicModifyIORef' traceSelf $ \m -> (M.delete n m, M.findWithDefault 0 n m)
+        emit tr ["T", tshow n, store, if priority then "1" else "0", T.drop 9 (tshow tid), tshow tReq, tshow tAcq, tshow tRel, res, tshow self]
   r <- a `onException` done "err"
   done "ok"
   pure r
@@ -222,7 +225,7 @@ currentTxn DBTrace {traceTxns} = do
 traceStmt :: Query -> [SQLData] -> IO a -> IO a
 traceStmt sql ps a = case dbTrace of
   Nothing -> a
-  Just tr@DBTrace {traceSeen} -> do
+  Just tr@DBTrace {traceSeen, traceSelf} -> do
     t0 <- getMonotonicTimeNSec
     let stmt res = do
           t1 <- getMonotonicTimeNSec
@@ -231,9 +234,18 @@ traceStmt sql ps a = case dbTrace of
               qh = hashHex $ encodeUtf8 text
               ph = if null ps then "" else hashHex $ encodeUtf8 $ tshow ps
               verb = T.toUpper $ T.takeWhile (`notElem` (" \n\t(" :: String)) $ T.stripStart text
+              values = if verb == "SELECT" || verb == "WITH" then T.intercalate "\US" (map value ps) else ""
           new <- atomicModifyIORef' traceSeen $ \s -> if S.member qh s then (s, False) else (S.insert qh s, True)
           when new $ emit tr ["Q", qh, T.unwords $ T.words text]
-          emit tr ["S", tshow n, tshow t0, tshow (t1 - t0), verb, qh, ph, res]
+          emit tr ["S", tshow n, tshow t0, tshow (t1 - t0), verb, qh, ph, res, values]
+          t2 <- getMonotonicTimeNSec
+          atomicModifyIORef' traceSelf $ \m -> (M.insertWith (+) n (t2 - t1) m, ())
+        value = \case
+          SQLInteger i -> tshow i
+          SQLFloat d -> tshow d
+          SQLText t -> T.map (\c -> if c == '\t' || c == '\n' || c == '\US' then ' ' else c) (T.take 40 t)
+          SQLBlob b -> "blob:" <> tshow (BS.length b)
+          SQLNull -> "null"
     r <- a `onException` stmt "err"
     stmt "ok"
     pure r
