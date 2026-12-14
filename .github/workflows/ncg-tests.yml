@@ -64,16 +64,9 @@ jobs:
             echo "    flags: +openssl"
           } >> cabal.project.local
 
-      - name: Select the GHC settings of the variant for all packages
+      - name: Select the GHC settings of the variant
         if: matrix.variant != 'ncg'
-        run: |
-          topdir=$(bash scripts/ci/ncg-ghc.sh topdir "$(ghc --print-libdir)" ${{ matrix.variant }} "$RUNNER_TEMP/ghc-ncg")
-          echo "topdir: $topdir"
-          {
-            echo ""
-            echo "package *"
-            echo "    ghc-options: -B$topdir"
-          } >> cabal.project.local
+        run: bash scripts/ci/ncg-ghc.sh settings "$(ghc --print-libdir)/settings" ${{ matrix.variant }} "$RUNNER_TEMP/ghc-ncg"
 
       - name: Show cabal.project.local
         run: cat cabal.project.local
