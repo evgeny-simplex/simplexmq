@@ -79,13 +79,26 @@ import qualified Simplex.Messaging.Crypto.File as CF
 import qualified Simplex.Messaging.Crypto.Lazy as LC
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
-import Simplex.Messaging.Protocol (ProtocolServer, ProtocolType (..), XFTPServer)
+import Simplex.Messaging.Protocol (ProtocolServer (..), ProtocolType (..), XFTPServer)
 import qualified Simplex.Messaging.TMap as TM
 import Simplex.Messaging.Util (allFinally, catchAll_, catchAllErrors, handleAllErrors, ifM, liftError, tshow, unlessM, whenM)
+import GHC.Clock (getMonotonicTimeNSec)
+import System.IO (stderr)
 import System.FilePath (takeFileName, (</>))
 import UnliftIO
 import UnliftIO.Directory
 import qualified UnliftIO.Exception as E
+
+fcrTrace :: MonadIO m => String -> m ()
+fcrTrace s = liftIO $ do
+  t <- getMonotonicTimeNSec
+  B.hPutStr stderr $ B.pack $ "FCR " <> show (t `div` 1000) <> " " <> s <> "\n"
+
+fcrEntity :: RcvFileId -> String
+fcrEntity = B.unpack . strEncode
+
+fcrPort :: XFTPServer -> String
+fcrPort ProtocolServer {port} = port
 
 startXFTPWorkers :: AgentClient -> Maybe FilePath -> AM ()
 startXFTPWorkers = startXFTPWorkers_ True
@@ -201,7 +214,7 @@ runXFTPRcvWorker c srv Worker {doWork} = do
   where
     runXFTPOperation :: AgentConfig -> AM ()
     runXFTPOperation AgentConfig {rcvFilesTTL, reconnectInterval = ri, xftpConsecutiveRetries} =
-      withWork c doWork (\db -> getNextRcvChunkToDownload db srv rcvFilesTTL) $ \case
+      withWork c doWork (\db -> getNextRcvChunkToDownload db srv rcvFilesTTL >>= \r -> r <$ fcrTrace ("Q " <> fcrPort srv <> " " <> qResult r)) $ \case
         (RcvFileChunk {rcvFileId, rcvFileEntityId, fileTmpPath, replicas = []}, _, redirectEntityId_) ->
           rcvWorkerInternalError c rcvFileId rcvFileEntityId redirectEntityId_ (Just fileTmpPath) (INTERNAL "chunk has no replicas")
         (fc@RcvFileChunk {userId, rcvFileId, rcvFileEntityId, digest, fileTmpPath, replicas = replica@RcvFileChunkReplica {rcvChunkReplicaId, server, delay} : _}, approvedRelays, redirectEntityId_) -> do
@@ -214,6 +227,7 @@ runXFTPRcvWorker c srv Worker {doWork} = do
               `catchAllErrors` \e -> retryOnError "XFTP rcv worker" (retryLoop loop e delay') (retryDone e) e
           where
             retryLoop loop e replicaDelay = do
+              fcrTrace $ "RETRY " <> fcrPort srv <> " " <> fcrEntity rcvFileEntityId <> " " <> show e
               flip catchAllErrors (\_ -> pure ()) $ do
                 when (serverHostError e) $ notify c (fromMaybe rcvFileEntityId redirectEntityId_) (RFWARN e)
                 liftIO $ closeXFTPServerClient c userId server digest
@@ -233,7 +247,9 @@ runXFTPRcvWorker c srv Worker {doWork} = do
       let chSize = unFileSize chunkSize
           chunkSpec = XFTPRcvChunkSpec chunkPath chSize (unFileDigest digest)
           relChunkPath = fileTmpPath </> takeFileName chunkPath
+      fcrTrace $ "DL " <> fcrPort srv <> " " <> fcrEntity rcvFileEntityId <> " #" <> show chunkNo
       agentXFTPDownloadChunk c userId digest replica chunkSpec
+      fcrTrace $ "GOT " <> fcrPort srv <> " " <> fcrEntity rcvFileEntityId <> " #" <> show chunkNo
       liftIO $ waitUntilForeground c
       (entityId, complete, progress) <- handleAllErrors (rcvFileError c rcvFileId) . withStore c $ \db -> runExceptT $ do
         liftIO $ lockRcvFileForUpdate db rcvFileId
@@ -249,6 +265,7 @@ runXFTPRcvWorker c srv Worker {doWork} = do
       incXFTPServerStat c userId srv downloads
       incXFTPServerSizeStat c userId srv downloadsSize (fromIntegral $ toKB chSize)
       notify c entityId progress
+      fcrTrace $ "N RFPROG " <> fcrPort srv <> " " <> fcrEntity entityId <> " #" <> show chunkNo <> " complete=" <> show complete
       when complete . lift . void $
         getXFTPRcvWorker True c Nothing
       where
@@ -262,6 +279,10 @@ runXFTPRcvWorker c srv Worker {doWork} = do
           | chunkReceived ch = fromIntegral (unFileSize s)
           | otherwise = 0
         chunkReceived RcvFileChunk {replicas} = any received replicas
+    qResult = \case
+      Left e -> "error " <> show e
+      Right Nothing -> "none"
+      Right (Just (RcvFileChunk {rcvFileEntityId, chunkNo}, _, _)) -> fcrEntity rcvFileEntityId <> " #" <> show chunkNo
 
 -- The first call of action has n == 0, maxN is max number of retries
 withRetryIntervalLimit :: forall m. MonadIO m => Int -> RetryInterval -> (Int64 -> m () -> m ()) -> m ()
@@ -283,6 +304,7 @@ rcvWorkerInternalError c rcvFileId rcvFileEntityId redirectEntityId_ tmpPath err
     lift $ forM_ tmpPath (removePath <=< toFSFilePath)
   withStore' c $ \db -> updateRcvFileError db rcvFileId (show err)
   notify c (fromMaybe rcvFileEntityId redirectEntityId_) (RFERR err)
+  fcrTrace $ "N RFERR " <> fcrEntity (fromMaybe rcvFileEntityId redirectEntityId_) <> " " <> show err
 
 rcvFileError :: AgentClient -> DBRcvFileId -> AgentErrorType -> AM a
 rcvFileError c rcvFileId e = ifM (withStore' c (`getRcvFileDeleted` rcvFileId)) (throwE $ FILE NO_FILE) (throwE e)
@@ -297,7 +319,7 @@ runXFTPRcvLocalWorker c Worker {doWork} = do
   where
     runXFTPOperation :: AgentConfig -> AM ()
     runXFTPOperation AgentConfig {rcvFilesTTL} =
-      withWork c doWork (`getNextRcvFileToDecrypt` rcvFilesTTL) $
+      withWork c doWork (\db -> getNextRcvFileToDecrypt db rcvFilesTTL >>= \r -> r <$ fcrTrace ("QD " <> either (("error " <>) . show) (maybe "none" (\RcvFile {rcvFileEntityId, status, deleted} -> fcrEntity rcvFileEntityId <> " " <> show status <> " deleted=" <> show deleted)) r)) $
         \f@RcvFile {rcvFileId, rcvFileEntityId, tmpPath, redirect} ->
           decryptFile f `catchAllErrors` rcvWorkerInternalError c rcvFileId rcvFileEntityId (redirectEntityId <$> redirect) tmpPath
     decryptFile :: RcvFile -> AM ()
@@ -317,6 +339,7 @@ runXFTPRcvLocalWorker c Worker {doWork} = do
       case redirect of
         Nothing -> do
           notify c rcvFileEntityId $ RFDONE fsSavePath
+          fcrTrace $ "N RFDONE " <> fcrEntity rcvFileEntityId
           flip catchAllErrors (\e -> logError $ "XFTP rcv worker error: " <> tshow e) $
             lift $ forM_ tmpPath (removePath <=< toFSFilePath)
           liftIO $ waitUntilForeground c
@@ -353,11 +376,14 @@ xftpDeleteRcvFile' c rcvFileEntityId = xftpDeleteRcvFiles' c [rcvFileEntityId]
 
 xftpDeleteRcvFiles' :: AgentClient -> [RcvFileId] -> AM' ()
 xftpDeleteRcvFiles' c rcvFileEntityIds = do
+  fcrTrace $ "D0 " <> unwords (map fcrEntity rcvFileEntityIds)
   rcvFiles <- rights <$> withStoreBatch c (\db -> map (fmap (first storeError) . getRcvFileByEntityId db) rcvFileEntityIds)
+  fcrTrace $ "D1 " <> unwords (map (\RcvFile {rcvFileEntityId, status, deleted} -> fcrEntity rcvFileEntityId <> " " <> show status <> " deleted=" <> show deleted) rcvFiles)
   redirects <- rights <$> batchFiles getRcvFileRedirects rcvFiles
   let (toDelete, toMarkDeleted) = partition fileComplete $ concat redirects <> rcvFiles
   void $ batchFiles deleteRcvFile' toDelete
   void $ batchFiles updateRcvFileDeleted toMarkDeleted
+  fcrTrace $ "D3 deleted=" <> show (length toDelete) <> " marked=" <> show (length toMarkDeleted)
   workPath <- getXFTPWorkPath
   liftIO . forM_ toDelete $ \RcvFile {prefixPath} ->
     (removePath . (workPath </>)) prefixPath `catchAll_` pure ()
