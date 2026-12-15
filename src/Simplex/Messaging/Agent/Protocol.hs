@@ -40,7 +40,7 @@ module Simplex.Messaging.Agent.Protocol
   ( -- * Protocol parameters
     VersionSMPA,
     VersionRangeSMPA,
-    pattern VersionSMPA,
+    data VersionSMPA,
     ratchetOnConfSMPAgentVersion,
     rpcAddressSMPAgentVersion,
     currentSMPAgentVersion,
@@ -91,8 +91,8 @@ module Simplex.Messaging.Agent.Protocol
     MsgReceiptStatus (..),
     SndQAddr,
     SMPServer,
-    pattern SMPServer,
-    pattern ProtoServerWithAuth,
+    data SMPServer,
+    data ProtoServerWithAuth,
     SMPServerWithAuth,
     SrvLoc (..),
     SMPQueue (..),
@@ -247,8 +247,8 @@ import Simplex.Messaging.Crypto.Ratchet
     RcvE2ERatchetParams,
     RcvE2ERatchetParamsUri,
     SndE2ERatchetParams,
-    pattern PQSupportOff,
-    pattern PQSupportOn,
+    data PQSupportOff,
+    data PQSupportOn,
   )
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
@@ -283,8 +283,8 @@ import Simplex.Messaging.Protocol
     shortLinksSMPClientVersion,
     sndAuthKeySMPClientVersion,
     srvHostnamesSMPClientVersion,
-    pattern ProtoServerWithAuth,
-    pattern SMPServer,
+    data ProtoServerWithAuth,
+    data SMPServer,
   )
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.ServiceScheme
@@ -475,7 +475,7 @@ data ACommand
   = NEW Bool AConnectionMode InitialKeys SubscriptionMode UseRatchetKeys -- response INV
   | LSET (UserConnLinkData 'CMContact) (Maybe CRClientData) -- response LINK
   | LGET (ConnShortLink 'CMContact) -- response LDATA
-  | JOIN JoinRequest SubscriptionMode ConnInfo
+  | JOIN JoinRequest SubscriptionMode ConnInfo (Maybe InvitationId)
   | LET ConfirmationId ConnInfo -- ConnInfo is from client
   | ACK AgentMsgId (Maybe MsgReceiptInfo)
   | SWCH
@@ -1234,7 +1234,7 @@ instance ConnectionModeI m => StrEncoding (ConnectionRequestUri m) where
     where
       crEncode :: ByteString -> ConnReqUriData -> (Maybe (RcvE2ERatchetParamsUri 'C.X448), Maybe RatchetKeyId) -> ByteString
       crEncode crMode ConnReqUriData {crScheme, crAgentVRange, crSmpQueues, crClientData} (e2eParams, rk) =
-        strEncode crScheme <> "/" <> crMode <> "#/?" <> queryStr
+        strEncode crScheme <> crMode <> "#/?" <> queryStr
         where
           queryStr =
             strEncode . QSP QEscape $
@@ -1289,7 +1289,7 @@ instance StrEncoding AConnectionRequestUri where
 connReqUriP :: Maybe ServiceScheme -> Parser AConnectionRequestUri
 connReqUriP overrideScheme = do
   crScheme <- (`fromMaybe` overrideScheme) <$> strP -- always parse, but use the passed one if any
-  crMode <- A.char '/' *> crModeP <* optional (A.char '/') <* "#/?"
+  crMode <- crModeP <* optional (A.char '/') <* "#/?"
   query <- strP
   aVRange <- queryParam "v" query
   crSmpQueues <- queryParamParser queuesP "smp" query
@@ -1737,11 +1737,11 @@ instance ConnectionModeI m => StrEncoding (ConnShortLink m) where
     CSLContact sch ct srv (LinkKey k) -> slEncode sch srv (toLower $ ctTypeChar ct) "" k
     where
       slEncode sch (SMPServer (h :| hs) port (C.KeyHash kh)) linkType lnkId k =
-        B.concat [authority, "/", B.singleton linkType, "#", lnkIdStr, B64.encodeUnpadded k, queryStr]
+        B.concat [strEncode baseUri, B.singleton linkType, "#", lnkIdStr, B64.encodeUnpadded k, queryStr]
         where
-          (authority, paramHosts) = case sch of
-            SLSSimplex -> ("simplex:", h : hs)
-            SLSServer -> ("https://" <> strEncode h, hs)
+          (baseUri, paramHosts) = case sch of
+            SLSSimplex -> (SSSimplex, h : hs)
+            SLSServer -> (SSAppServer (SrvLoc h ""), hs)
           lnkIdStr = if B.null lnkId then "" else B64.encodeUnpadded lnkId <> "/"
           queryStr = if B.null query then "" else "?" <> query
           query =
@@ -1756,7 +1756,7 @@ instance StrEncoding AConnShortLink where
   strEncode (ACSL _ l) = strEncode l
   {-# INLINE strEncode #-}
   strP = do
-    (sch, h_) <- authorityP <* A.char '/'
+    (sch, h_) <- baseUriP
     ct_ <- contactTypeP <* optional (A.char '/') <* A.char '#'
     case ct_ of
       Nothing -> do
@@ -1769,10 +1769,11 @@ instance StrEncoding AConnShortLink where
         srv <- serverQueryP h_
         pure $ ACSL SCMContact $ CSLContact sch ct srv (LinkKey k)
     where
-      authorityP =
-        "simplex:" $> (SLSSimplex, Nothing)
-          <|> "https://" *> ((SLSServer,) . Just <$> strP)
-          <|> fail "bad short link scheme"
+      baseUriP =
+        strP >>= \case
+          SSSimplex -> pure (SLSSimplex, Nothing)
+          SSAppServer (SrvLoc h "") -> pure (SLSServer, Just h)
+          SSAppServer _ -> fail "bad short link scheme"
       contactTypeP = do
         Just <$> (A.anyChar >>= ctTypeP . toUpper)
           <|> A.char 'i' $> Nothing
@@ -1845,11 +1846,8 @@ isPresetServer srv@(SMPServer hs p kh) presetSrvs = case findPresetServer srv pr
       && kh == kh'
   Nothing -> False
 
--- explicit bidirectional is used for ghc 8.10.7 compatibility, [h]/[] patterns are not reversible.
 pattern SMPServerOnlyHost :: TransportHost -> SMPServer
-pattern SMPServerOnlyHost h <- SMPServer [h] "" (C.KeyHash "")
-  where
-    SMPServerOnlyHost h = SMPServer [h] "" (C.KeyHash "")
+pattern SMPServerOnlyHost h = SMPServer [h] "" (C.KeyHash "")
 
 -- the servers passed to this function should be all preset servers, not servers configured by the user.
 restoreShortLink :: NonEmpty SMPServer -> ConnShortLink m -> ConnShortLink m
@@ -2332,7 +2330,7 @@ commandP binaryP =
       NEW_ -> s (NEW <$> strP_ <*> strP_ <*> pqIKP <*> (strP <|> pure SMP.SMSubscribe) <*> (_strP <|> pure False))
       LSET_ -> s (LSET <$> strP <*> optional (A.space *> strP))
       LGET_ -> s (LGET <$> strP)
-      JOIN_ -> s (JOIN <$> strP_ <*> (strP_ <|> pure SMP.SMSubscribe) <*> binaryP)
+      JOIN_ -> s (JOIN <$> strP_ <*> (strP_ <|> pure SMP.SMSubscribe) <*> binaryP <*> optional (A.space *> strP))
       LET_ -> s (LET <$> A.takeTill (== ' ') <* A.space <*> binaryP)
       ACK_ -> s (ACK <$> A.decimal <*> optional (A.space *> binaryP))
       SWCH_ -> pure SWCH
@@ -2349,7 +2347,7 @@ serializeCommand = \case
   NEW ntfs cMode pqIK subMode useDR -> s (NEW_, ntfs, cMode, pqIK, subMode, useDR)
   LSET uld cd_ -> s (LSET_, uld) <> maybe "" (B.cons ' ' . s) cd_
   LGET sl -> s (LGET_, sl)
-  JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode, Str $ serializeBinary cInfo)
+  JOIN joinReq subMode cInfo invId_ -> s (JOIN_, joinReq, subMode, Str $ serializeBinary cInfo) <> maybe "" (B.cons ' ' . s) invId_
   LET confId cInfo -> B.unwords [s LET_, confId, serializeBinary cInfo]
   ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" (B.cons ' ' . serializeBinary) rcptInfo_
   SWCH -> s SWCH_

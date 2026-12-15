@@ -53,7 +53,7 @@ module Simplex.Messaging.Protocol
     SMPClientVersion,
     VersionSMPC,
     VersionRangeSMPC,
-    pattern VersionSMPC,
+    data VersionSMPC,
     ProtocolEncoding (..),
     Command (..),
     SubscriptionMode (..),
@@ -112,22 +112,22 @@ module Simplex.Messaging.Protocol
     ProtocolServer (..),
     ProtoServer,
     SMPServer,
-    pattern SMPServer,
+    data SMPServer,
     SMPServerWithAuth,
     NtfServer,
-    pattern NtfServer,
+    data NtfServer,
     NtfServerWithAuth,
     XFTPServer,
-    pattern XFTPServer,
+    data XFTPServer,
     XFTPServerWithAuth,
     ProtoServerWithAuth (..),
     AProtoServerWithAuth (..),
     BasicAuth (..),
     SrvLoc (..),
     CorrId (..),
-    pattern NoCorrId,
+    data NoCorrId,
     EntityId (..),
-    pattern NoEntity,
+    data NoEntity,
     QueueId,
     RecipientId,
     SenderId,
@@ -262,7 +262,6 @@ import Data.Constraint (Dict (..))
 import Data.Functor (($>))
 import Data.Int (Int64)
 import Data.Kind
-import Data.List (foldl')
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import Data.Maybe (isJust, isNothing)
@@ -327,7 +326,7 @@ currentSMPClientVersion :: VersionSMPC
 currentSMPClientVersion = VersionSMPC 4
 
 supportedSMPClientVRange :: VersionRangeSMPC
-supportedSMPClientVRange = mkVersionRange initialSMPClientVersion currentSMPClientVersion
+supportedSMPClientVRange = mkVersionRange sndAuthKeySMPClientVersion currentSMPClientVersion
 
 maxMessageLength :: Int
 maxMessageLength = 16048 -- max 16048
@@ -1842,6 +1841,8 @@ class (ProtocolTypeI (ProtoType msg), ProtocolEncoding v err msg, ProtocolEncodi
   useServiceAuth :: ProtoCommand msg -> Bool
   protocolPing :: ProtoCommand msg
   protocolError :: msg -> Maybe err
+  responseEvent :: msg -> Bool
+  responseEvent _ = False
 
 type ProtoServer msg = ProtocolServer (ProtoType msg)
 
@@ -1862,6 +1863,10 @@ instance Protocol SMPVersion ErrorType BrokerMsg where
     ERR e -> Just e
     _ -> Nothing
   {-# INLINE protocolError #-}
+  responseEvent = \case
+    MSG {} -> True
+    _ -> False
+  {-# INLINE responseEvent #-}
 
 class ProtocolMsgTag (Tag msg) => ProtocolEncoding v err msg | msg -> err, msg -> v where
   type Tag msg
@@ -2468,9 +2473,7 @@ tDecodeServer THandleParams {sessionId, thVersion = v, implySessId} = \case
           where
             cmdOrErr = parseProtocol @v @err @cmd v command >>= checkCredentials tAuth entityId
             t :: a -> (CorrId, EntityId, a)
-            -- IDs are slices of the ~16 KB received block and are kept as subscription keys,
-            -- so without a copy one live key retains the whole block
-            t = (CorrId $ B.copy $ bs corrId,EntityId $ B.copy $ unEntityId entityId,)
+            t = (CorrId $ B.copy $ bs corrId,entityId,)
         Left _ -> tError corrId PEBlock
     | otherwise -> tError corrId PESession
   Left _ -> tError "" PEBlock

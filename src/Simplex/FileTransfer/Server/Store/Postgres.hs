@@ -56,7 +56,7 @@ import Simplex.Messaging.Server.QueueStore (ServerEntityStatus (..))
 import Simplex.Messaging.Server.QueueStore.Postgres ()
 import Simplex.Messaging.Server.StoreLog (openWriteStoreLog)
 import Simplex.Messaging.SystemTime (roundedSeconds)
-import Simplex.Messaging.Util (firstRow, tshow)
+import Simplex.Messaging.Util (catchOwn', firstRow, tshow)
 import System.Directory (renameFile)
 import System.Exit (exitFailure)
 import System.IO (IOMode (..), hFlush, stdout)
@@ -117,7 +117,7 @@ instance FileStoreClass PostgresFileStore where
     withLog "deleteFile" st $ \s -> logDeleteFile s sId
 
   deleteFiles st sIds = E.uninterruptibleMask_ $ do
-    withTransaction (dbStore st) $ \db ->
+    void $ withTransaction (dbStore st) $ \db ->
       DB.execute db "DELETE FROM files WHERE sender_id IN ?" (Only (In sIds))
     withLog "deleteFiles" st $ \s -> mapM_ (logDeleteFile s) sIds
 
@@ -196,7 +196,7 @@ rowToFileRec (sId, size, digest, sndKeyBs, path, createdAt, expiresAt, status) =
 
 withDB :: forall a. Text -> PostgresFileStore -> (DB.Connection -> IO (Either XFTPErrorType a)) -> ExceptT XFTPErrorType IO a
 withDB op st action =
-  ExceptT $ E.try (withTransaction (dbStore st) action) >>= either logErr pure
+  ExceptT $ withTransaction (dbStore st) action `catchOwn'` logErr
   where
     logErr :: E.SomeException -> IO (Either XFTPErrorType a)
     logErr e = logError ("STORE: " <> err) $> Left INTERNAL
@@ -248,7 +248,7 @@ importFileStore storeLogFilePath dbCfg = do
     iforM_ (M.toList allFiles) $ \i (sId, fr) -> do
       DB.putCopyData db =<< fileRecToCSV sId fr
       when (i > 0 && i `mod` 10000 == 0) $ putStr ("  " <> show i <> " files\r") >> hFlush stdout
-    DB.putCopyEnd db
+    void $ DB.putCopyEnd db
     [Only cnt] <- DB.query_ db "SELECT COUNT(*) FROM files"
     pure (cnt :: Int64)
   putStrLn $ "Imported " <> show fCnt <> " files."
@@ -260,7 +260,7 @@ importFileStore storeLogFilePath dbCfg = do
     iforM_ (M.toList allRcps) $ \i (rId, (sId, rKey)) -> do
       DB.putCopyData db $ recipientToCSV rId sId rKey
       when (i > 0 && i `mod` 10000 == 0) $ putStr ("  " <> show i <> " recipients\r") >> hFlush stdout
-    DB.putCopyEnd db
+    void $ DB.putCopyEnd db
     [Only cnt] <- DB.query_ db "SELECT COUNT(*) FROM recipients"
     pure (cnt :: Int64)
   putStrLn $ "Imported " <> show rCnt <> " recipients."

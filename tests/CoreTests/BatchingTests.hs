@@ -19,6 +19,7 @@ import qualified Data.ByteString as B
 import Data.ByteString.Char8 (ByteString)
 import Data.ByteString.Unsafe (unsafeUseAsCString)
 import qualified Data.List.NonEmpty as L
+import Data.Maybe (catMaybes)
 import Data.Time.Clock.System (SystemTime, getSystemTime)
 import qualified Data.X509 as X
 import qualified Data.X509.CertificateStore as XS
@@ -51,10 +52,14 @@ batchingTests = do
     it "should not queue command after timeout or cancellation" testCommandNotQueuedAfterEnd
     it "should not keep timed out command" testTimedOutCommandNotKept
     it "should not keep command of cancelled thread" testCancelledCommandNotKept
+    it "should not keep command not sent before timeout, with message queue" testUnsentCommandNotKeptMsgQ
+    it "should not keep command not sent by cancelled thread, with message queue" testCancelledUnsentCommandNotKeptMsgQ
   describe "sendProtocolCommands" $ do
     it "should not keep command that is too large" testLargeBatchCommandNotKept
     it "should not keep commands of cancelled batch" testCancelledBatchNotKept
     it "should not queue batch after cancellation" testBatchNotQueuedAfterEnd
+  describe "tDecodeClient" $
+    it "should copy queue IDs of IDS and NID out of received block" testDecodeClientCopiesIds
 
 testBatchSubscriptions :: IO ()
 testBatchSubscriptions = do
@@ -192,7 +197,7 @@ testDecodeServerCopiesIds = do
     Right (_, _, (corrId', entId', _)) <- pure $ tDecodeServer @SMPVersion @ErrorType @Cmd (testTHandleParams sessId) t
     (corrId', entId') `shouldBe` (corrId, entId)
     sharesBuffer s (bs corrId) `shouldReturn` True
-    sharesBuffer s (unEntityId entId) `shouldReturn` True
+    sharesBuffer s (unEntityId entId) `shouldReturn` False
     sharesBuffer s (bs corrId') `shouldReturn` False
     sharesBuffer s (unEntityId entId') `shouldReturn` False
 
@@ -209,6 +214,24 @@ testCommandNotQueuedAfterEnd = do
   replicateM_ 2 $ atomically $ readTBQueue sndQ
   threadDelay 100000
   atomically (lengthTBQueue sndQ) `shouldReturn` 98
+
+testUnsentCommandNotKeptMsgQ :: IO ()
+testUnsentCommandNotKeptMsgQ = do
+  c <- testClientStub_ . Just =<< newTBQueueIO 4
+  replicateM_ 100 $ atomically $ writeTBQueue (pClientSndQ c) (Nothing, "")
+  runExceptT (sendProtocolCommand_ c NRMBackground Nothing (Just 100000) Nothing NoEntity (Cmd SIdleClient PING))
+    `shouldReturn` Left PCEResponseTimeout
+  pClientSentCommandsCount c `shouldReturn` 0
+
+testCancelledUnsentCommandNotKeptMsgQ :: IO ()
+testCancelledUnsentCommandNotKeptMsgQ = do
+  c <- testClientStub_ . Just =<< newTBQueueIO 4
+  replicateM_ 100 $ atomically $ writeTBQueue (pClientSndQ c) (Nothing, "")
+  a <- async $ runExceptT $ sendProtocolCommand c NRMBackground Nothing NoEntity (Cmd SIdleClient PING)
+  threadDelay 100000
+  pClientSentCommandsCount c `shouldReturn` 1
+  cancel a
+  pClientSentCommandsCount c `shouldReturn` 0
 
 testTimedOutCommandNotKept :: IO ()
 testTimedOutCommandNotKept = do
@@ -257,18 +280,40 @@ testBatchNotQueuedAfterEnd = do
   threadDelay 100000
   atomically (lengthTBQueue sndQ) `shouldReturn` 99
 
+testDecodeClientCopiesIds :: IO ()
+testDecodeClientCopiesIds = do
+  g <- C.newRandom
+  sessId <- atomically $ C.randomBytes 32 g
+  [rId, sId, lnkId, srvId, nId] <- replicateM 5 $ atomically $ EntityId <$> C.randomBytes 24 g
+  (dhKey, _) <- atomically $ C.generateKeyPair @'C.X25519 g
+  (ntfDhKey, _) <- atomically $ C.generateKeyPair @'C.X25519 g
+  let thParams = testTHandleParams sessId
+      qik = QIK {rcvId = rId, sndId = sId, rcvPublicDhKey = dhKey, queueMode = Just QMContact, linkId = Just lnkId, serviceId = Just srvId, serverNtfCreds = Just $ ServerNtfCreds nId ntfDhKey}
+      responses = [(CorrId "1", NoEntity, IDS qik), (CorrId "2", rId, NID nId ntfDhKey)]
+  [TBTransmissions s 2 _] <- pure $ batchTransmissions thParams $ L.fromList $ map (\t -> Right (Nothing, encodeTransmission thParams t)) responses
+  [(_, _, Right (IDS qik')), (_, entId, Right (NID nId' _))] <- pure $ L.toList $ L.map (tDecodeClient @SMPVersion @ErrorType @BrokerMsg thParams) $ tParse thParams s
+  qik' `shouldBe` qik
+  (entId, nId') `shouldBe` (rId, nId)
+  let QIK {rcvId, sndId, linkId, serviceId, serverNtfCreds} = qik'
+      ntfId = (\(ServerNtfCreds n _) -> n) <$> serverNtfCreds
+  forM_ ([entId, rcvId, sndId, nId'] <> catMaybes [linkId, serviceId, ntfId]) $ \i ->
+    sharesBuffer s (unEntityId i) `shouldReturn` False
+
 sharesBuffer :: ByteString -> ByteString -> IO Bool
 sharesBuffer block s =
   unsafeUseAsCString block $ \blockPtr -> unsafeUseAsCString s $ \ptr ->
     pure $ ptr >= blockPtr && ptr < blockPtr `plusPtr` B.length block
 
 testClientStub :: IO (ProtocolClient SMPVersion ErrorType BrokerMsg)
-testClientStub = do
+testClientStub = testClientStub_ Nothing
+
+testClientStub_ :: Maybe (TBQueue (ServerTransmissionBatch SMPVersion ErrorType BrokerMsg)) -> IO (ProtocolClient SMPVersion ErrorType BrokerMsg)
+testClientStub_ msgQ = do
   g <- C.newRandom
   sessId <- atomically $ C.randomBytes 32 g
   (rKey, _) <- atomically $ C.generateAuthKeyPair C.SX25519 g
   thAuth_ <- testTHandleAuth g rKey
-  smpClientStub g sessId currentClientSMPRelayVersion thAuth_
+  smpClientStub g sessId currentClientSMPRelayVersion thAuth_ msgQ
 
 randomSUB :: ByteString -> IO (Either TransportError (Maybe TAuthorizations, ByteString))
 randomSUB sessId = do
@@ -356,9 +401,9 @@ testTHandleParams sessionId =
 testTHandleAuth :: TVar ChaChaDRG -> C.APublicAuthKey -> IO (Maybe (THandleAuth 'TClient))
 testTHandleAuth g (C.APublicAuthKey a peerServerPubKey) = case a of
   C.SX25519 -> do
-    ca <- head <$> XS.readCertificates "tests/fixtures/ca.crt"
-    serverCert <- head <$> XS.readCertificates "tests/fixtures/server.crt"
-    serverKey <- head <$> XF.readKeyFile "tests/fixtures/server.key"
+    ca : _ <- XS.readCertificates "tests/fixtures/ca.crt"
+    serverCert : _ <- XS.readCertificates "tests/fixtures/server.crt"
+    serverKey : _ <- XF.readKeyFile "tests/fixtures/server.key"
     signKey <- either error pure $ C.x509ToPrivate (serverKey, []) >>= C.privKey @C.APrivateSignKey
     (serverAuthPub, _) <- atomically $ C.generateKeyPair @'C.X25519 g
     let peerServerCertKey = CertChainPubKey (X.CertificateChain [serverCert, ca]) (C.signX509 signKey $ C.toPubKey C.publicToX509 serverAuthPub)
