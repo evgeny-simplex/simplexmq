@@ -420,7 +420,7 @@ getAgentWorker' toW fromW name hasWork c@AgentClient {agentEnv} key ws work = do
     getWorker = TM.lookup key ws
     createWorker = fromW =<< newWorker c
     whenExists w
-      | hasWork = atomically $ hasWorkToDo (toW w) $> w
+      | hasWork = atomically $ getWorker >>= maybe (createWorker >>= \w' -> w' <$ TM.insert key w' ws) (\w' -> w' <$ hasWorkToDo (toW w'))
       | otherwise = pure w
     runWorker w = runWorkerAsync (toW w) runWork
       where
