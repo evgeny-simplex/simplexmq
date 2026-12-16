@@ -134,6 +134,10 @@ module Simplex.Messaging.Agent.Client
     getAgentWorker',
     cancelWorker,
     waitForWork,
+    DeliverySlot,
+    withDeliverySlot,
+    takeDeliverySlot,
+    releaseDeliverySlot,
     hasWorkToDo,
     hasWorkToDo',
     withWork,
@@ -198,6 +202,7 @@ where
 
 import Control.Applicative ((<|>))
 import Control.Concurrent (ThreadId, killThread)
+import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Concurrent.Async (Async, uninterruptibleCancel)
 import Control.Concurrent.STM (retry)
 import Control.Exception (AsyncException (..), BlockedIndefinitelyOnSTM (..))
@@ -373,6 +378,7 @@ data AgentClient = AgentClient
     clientNoticesLock :: TMVar (),
     workerSeq :: TVar Int,
     smpDeliveryWorkers :: TMap SndQAddr (Worker, TMVar ()),
+    deliverySem :: QSem,
     asyncCmdWorkers :: TMap (ConnId, Maybe SMPServer) Worker,
     ntfNetworkOp :: TVar AgentOpState,
     rcvNetworkOp :: TVar AgentOpState,
@@ -544,6 +550,7 @@ newAgentClient clientId InitialAgentServers {smp, ntf, xftp, entitlements, netCf
   clientNoticesLock <- newTMVarIO ()
   workerSeq <- newTVarIO 0
   smpDeliveryWorkers <- TM.emptyIO
+  deliverySem <- newQSem maxConcurrentDeliveries
   asyncCmdWorkers <- TM.emptyIO
   ntfNetworkOp <- newTVarIO $ AgentOpState False 0
   rcvNetworkOp <- newTVarIO $ AgentOpState False 0
@@ -590,6 +597,7 @@ newAgentClient clientId InitialAgentServers {smp, ntf, xftp, entitlements, netCf
         clientNoticesLock,
         workerSeq,
         smpDeliveryWorkers,
+        deliverySem,
         asyncCmdWorkers,
         ntfNetworkOp,
         rcvNetworkOp,
@@ -2302,6 +2310,22 @@ cryptoError = \case
 
 waitForWork :: MonadIO m => TMVar () -> m ()
 waitForWork = void . atomically . readTMVar
+
+maxConcurrentDeliveries :: Int
+maxConcurrentDeliveries = 64
+
+data DeliverySlot = DeliverySlot QSem (TVar Bool)
+
+withDeliverySlot :: AgentClient -> (DeliverySlot -> AM a) -> AM a
+withDeliverySlot AgentClient {deliverySem} action = do
+  slot <- DeliverySlot deliverySem <$> newTVarIO False
+  ExceptT $ E.bracket_ (liftIO $ takeDeliverySlot slot) (liftIO $ releaseDeliverySlot slot) (runExceptT $ action slot)
+
+takeDeliverySlot :: DeliverySlot -> IO ()
+takeDeliverySlot (DeliverySlot s held) = E.mask_ $ unlessM (readTVarIO held) $ waitQSem s >> atomically (writeTVar held True)
+
+releaseDeliverySlot :: DeliverySlot -> IO ()
+releaseDeliverySlot (DeliverySlot s held) = E.mask_ $ whenM (atomically $ swapTVar held False) $ signalQSem s
 {-# INLINE waitForWork #-}
 
 withWork :: AgentClient -> TMVar () -> (DB.Connection -> IO (Either StoreError (Maybe a))) -> (a -> AM ()) -> AM ()
