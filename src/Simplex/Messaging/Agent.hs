@@ -2248,6 +2248,9 @@ removeIdleWorker :: Ord k => TM.TMap k a -> (a -> Worker) -> k -> Worker -> STM 
 removeIdleWorker ws toW key Worker {workerId = wId, doWork} =
   ifM (isEmptyTMVar doWork) (True <$ (TM.lookup key ws >>= mapM_ (\a -> when (workerId (toW a) == wId) $ TM.delete key ws))) (pure False)
 
+sndNetworkOperation :: AgentClient -> AM a -> AM a
+sndNetworkOperation c = ExceptT . agentOperationBracket c AOSndNetwork (\_ -> pure ()) . runExceptT
+
 getAsyncCmdWorker :: Bool -> AgentClient -> ConnId -> Maybe SMPServer -> AM' Worker
 getAsyncCmdWorker hasWork c connId server =
   getAgentWorker "async_cmd" hasWork c (connId, server) (asyncCmdWorkers c) (runCommandProcessing c connId server)
@@ -2259,13 +2262,11 @@ runCommandProcessing c@AgentClient {subQ} connId server_ w@Worker {doWork} = do
   AgentConfig {messageRetryInterval = RetryInterval2 {riFast}, commandQuotaRetryInterval} <- asks config
   let ri = RetryInterval2 {riSlow = commandQuotaRetryInterval, riFast}
       loop = do
-        atomically $ endAgentOperation c AOSndNetwork
         idle <- atomically $ removeIdleWorker (asyncCmdWorkers c) id (connId, server_) w
         unless idle $ do
           lift $ waitForWork doWork
           liftIO $ throwWhenInactive c
-          atomically $ beginAgentOperation c AOSndNetwork
-          withWork c doWork (\db -> getPendingServerCommand db connId server_) $ runProcessCmd ri
+          sndNetworkOperation c $ withWork c doWork (\db -> getPendingServerCommand db connId server_) $ runProcessCmd ri
           loop
   loop
   where
@@ -2643,12 +2644,11 @@ submitPendingMsg c sq = unless (securingSndQueue sq) $ do
 runSmpQueueMsgDelivery :: AgentClient -> SndQueue -> (Worker, TMVar ()) -> AM ()
 runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server, queueMode} (w@Worker {doWork}, qLock) = do
   AgentConfig {messageRetryInterval = ri, messageTimeout, serviceResponseTimeout, helloTimeout, quotaExceededTimeout} <- asks config
-  whileNotIdle (atomically $ endAgentOperation c AOSndNetwork >> removeIdleWorker (smpDeliveryWorkers c) fst (qAddress sq) w) $ do
+  whileNotIdle (atomically $ removeIdleWorker (smpDeliveryWorkers c) fst (qAddress sq) w) $ do
     lift $ waitForWork doWork
     liftIO $ throwWhenInactive c
     liftIO $ throwWhenNoDelivery c sq
-    atomically $ beginAgentOperation c AOSndNetwork
-    withWork c doWork (\db -> getPendingQueueMsg db connId sq) $
+    sndNetworkOperation c $ withWork c doWork (\db -> getPendingQueueMsg db connId sq) $
       \(rq_, PendingMsgData {msgId, msgType, msgBody, pqEncryption, msgFlags, msgRetryState, internalTs, internalSndId, prevMsgHash, pendingMsgPrepData_}) -> do
         atomically $ endAgentOperation c AOMsgDelivery -- this operation begins in submitPendingMsg
         let mId = unId msgId
