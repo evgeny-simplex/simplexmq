@@ -23,15 +23,20 @@ import qualified Data.Aeson as J
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.ByteString.Short (ShortByteString, fromShort, toShort)
-import Data.Maybe (fromMaybe)
+import Data.Either (lefts)
+import Data.Maybe (fromMaybe, mapMaybe)
+import qualified Data.Text as T
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Database.SQLite.Simple (SQLData (..))
 import PinnedCensus (agentSites, pinnedCensus)
 import SMPAgentClient (agentCfg, initAgentServers)
 import SMPClient (cfgMS, testPort, withSmpServerConfigOn)
 import qualified Simplex.Messaging.Agent as A
-import Simplex.Messaging.Agent.Client (AgentClient (..))
+import Simplex.Messaging.Agent.Client (AgentClient (..), agentClientStore)
 import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (..), InitialAgentServers (..))
 import Simplex.Messaging.Agent.Protocol (AEvent (..), AEvt (..), ConnectionMode (..), ConnectionRequestUri, CreatedConnLink (..), MsgMeta (..), SAEntity (..), SConnectionMode (..))
+import Simplex.Messaging.Agent.Store.Common (withTransaction)
+import qualified Simplex.Messaging.Agent.Store.DB as DB
 import Simplex.Messaging.Client (data NRMInteractive, ProtocolClientConfig (..), defaultNetworkConfig, defaultSMPClientConfig)
 import Simplex.Messaging.Crypto.Ratchet (InitialKeys (..), data PQEncOn, data PQSupportOn)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
@@ -41,6 +46,7 @@ import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
 import Simplex.Messaging.Transport (TLS, Transport (..))
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
+import System.FilePath (takeDirectory, (</>))
 import System.IO
 import System.Mem (performMajorGC)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc)
@@ -52,7 +58,9 @@ data Counters = Counters
     msgs :: TVar Int,
     rcvds :: TVar Int,
     sents :: TVar Int,
-    ups :: TVar Int
+    ups :: TVar Int,
+    sentsAtSuspended :: TVar (Maybe Int),
+    forkAcks :: TVar Bool
   }
 
 data Peer = Peer {peerIn :: Handle, peerOut :: Handle, peerLock :: MVar ()}
@@ -78,7 +86,7 @@ scenarioServers :: HasTestEnv => InitialAgentServers
 scenarioServers = initAgentServers {netCfg = defaultNetworkConfig}
 
 newCounters :: IO Counters
-newCounters = Counters <$> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0
+newCounters = Counters <$> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO Nothing <*> newTVarIO False
 
 incr :: TVar Int -> IO ()
 incr v = atomically $ modifyTVar' v (+ 1)
@@ -94,19 +102,50 @@ ackAsync c connId MsgMeta {recipient = (msgId, _)} rcpt =
   runExceptT (A.ackMessageAsync c "" connId msgId rcpt) >>= either (hPutStrLn stderr . ("ack: " <>) . show) pure
 
 processEvents :: String -> AgentClient -> Counters -> IO ()
-processEvents name c Counters {cons, msgs, rcvds, sents, ups} =
+processEvents name c Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} =
   forever $
     atomically (readTBQueue (subQ c)) >>= \case
       (_, connId, AEvt SAEConn ev) -> case ev of
         CONF confId _ _ _ -> void . forkIO $ runExceptT (A.allowConnection c connId confId (B.pack name)) >>= either (hPutStrLn stderr . ("allow: " <>) . show) pure
         CON _ -> incr cons
-        MSG meta _ _ -> ackAsync c connId meta (Just "rcpt") >> incr msgs
-        RCVD meta _ -> ackAsync c connId meta Nothing >> incr rcvds
+        MSG meta _ _ -> ack connId meta (Just "rcpt") >> incr msgs
+        RCVD meta _ -> ack connId meta Nothing >> incr rcvds
         SENT {} -> incr sents
         ERR e -> hPutStrLn stderr (name <> " ERR " <> show e)
         _ -> pure ()
       (_, _, AEvt SAENone (UP _ conns)) -> atomically $ modifyTVar' ups (+ length conns)
+      (_, _, AEvt SAENone SUSPENDED) -> atomically $ readTVar sents >>= writeTVar sentsAtSuspended . Just
       _ -> pure ()
+  where
+    ack connId meta rcpt =
+      readTVarIO forkAcks >>= \case
+        True -> void . forkIO $ ackAsync c connId meta rcpt
+        False -> ackAsync c connId meta rcpt
+
+memberConnIds :: AgentClient -> IO ([B.ByteString], Int)
+memberConnIds c = do
+  rows <- withTransaction (agentClientStore c) $ \db ->
+    DB.query_ db "SELECT c.*, r.*, s.* FROM connections c JOIN rcv_queues r ON r.conn_id = c.conn_id JOIN snd_queues s ON s.conn_id = c.conn_id" :: IO [[SQLData]]
+  rowBytes <- evaluate $ if null rows then 0 else sum (map (sum . map footprint) rows) `div` length rows
+  cids <- evaluate $ mapMaybe rowConnId rows
+  pure (cids, rowBytes)
+  where
+    rowConnId = \case
+      SQLBlob cid : _ -> Just cid
+      _ -> Nothing
+    footprint = \case
+      SQLBlob b -> arrayFootprint (B.length b)
+      SQLText t -> arrayFootprint (T.length t)
+      _ -> 0
+    arrayFootprint len = 16 + ((len + 15) `div` 16) * 16
+
+sendBatch :: AgentClient -> [B.ByteString] -> B.ByteString -> IO ()
+sendBatch c cids body =
+  runExceptT (A.sendMessages c (zipWith req [0 :: Int ..] cids)) >>= \case
+    Left e -> hPutStrLn stderr ("sendMessages: " <> show e)
+    Right rs -> forM_ (lefts rs) $ hPutStrLn stderr . ("sendMessages: " <>) . show
+  where
+    req i cid = (cid, PQEncOn, noMsgFlags, if i == 0 then A.VRValue (Just 1) body else A.VRRef 1)
 
 runServer :: HasTestEnv => IO ()
 runServer =
@@ -184,21 +223,76 @@ runMeasured = do
   n <- maybe 1000 read <$> lookupEnv "PINNED_N"
   out <- fromMaybe "pinned-census.jsonl" <$> lookupEnv "PINNED_OUT"
   label <- fromMaybe "baseline" <$> lookupEnv "PINNED_LABEL"
+  order <- fromMaybe "receive-first" <$> lookupEnv "PINNED_ORDER"
   server <- spawnRole "server"
   peer <- spawnRole "peer"
-  cs@Counters {cons, msgs, rcvds, sents, ups} <- newCounters
+  cs@Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} <- newCounters
   started <- getCurrentTime
   let dbA = testPath "agent-a.db"
       startAgent = do
         c <- getSMPAgentClient' 1 scenarioCfg scenarioServers dbA
         t <- forkIO $ processEvents "measured" c cs
         pure (c, t)
-      census state c = do
+      census state c = forM_ [state, state <> " again"] $ \state' -> do
         sites <- agentSites c
-        v <- pinnedCensus state sites
+        v <- pinnedCensus state' sites
         now <- getCurrentTime
         LB.appendFile out $ J.encode (J.object ["variant" .= label, "n" .= n, "seconds" .= (realToFrac (diffUTCTime now started) :: Double), "census" .= v]) <> "\n"
-        putStrLn $ "census " <> state
+        putStrLn $ "census " <> state'
+      restart c t = do
+        killThread t
+        A.disposeAgentClient c
+        performMajorGC
+        ct@(c', _) <- startAgent
+        u0 <- readTVarIO ups
+        runExceptT (A.subscribeAllConnections c' False Nothing) >>= either (hPutStrLn stderr . ("subscribe: " <>) . show) pure
+        waitCount "UP" ups (u0 + n)
+        threadDelay 2000000
+        pure ct
+      sendFirst c expected = do
+        (keys, rowBytes) <- memberConnIds c
+        putStrLn $ "member rows: " <> show (length keys) <> ", pinned bytes per row " <> show rowBytes
+        s0 <- readTVarIO sents
+        sendBatch c keys "measured message"
+        waitCount "measured SENT" sents (s0 + n)
+        _ <- peerCmd peer ("wait-msg " <> B.pack (show expected))
+        waitCount "measured RCVD" rcvds expected
+        threadDelay 2000000
+      suspendDuringSends state c expected = do
+        atomically $ writeTVar forkAcks True >> writeTVar sentsAtSuspended Nothing
+        (keys, _) <- memberConnIds c
+        s0 <- readTVarIO sents
+        t0 <- getCurrentTime
+        sendBatch c keys "measured message"
+        t1 <- getCurrentTime
+        A.suspendAgent c suspendDelay
+        atSuspended <- timeout (suspendDelay + 120000000) . atomically $ readTVar sentsAtSuspended >>= maybe retry pure
+        t2 <- getCurrentTime
+        threadDelay 10000000
+        beforeForeground <- readTVarIO sents
+        A.foregroundAgent c
+        waitCount "measured SENT after foreground" sents (s0 + n)
+        t3 <- getCurrentTime
+        let secs a b = realToFrac (diffUTCTime b a) :: Double
+            result =
+              J.object
+                [ "variant" .= label,
+                  "n" .= n,
+                  "state" .= state,
+                  "enqueue_seconds" .= secs t0 t1,
+                  "suspended_after_seconds" .= (secs t1 t2 <$ atSuspended),
+                  "sent_before_suspended" .= (subtract s0 <$> atSuspended),
+                  "sent_after_suspended_before_foreground" .= ((beforeForeground -) <$> atSuspended),
+                  "sent_after_foreground" .= (s0 + n - beforeForeground),
+                  "all_sent_seconds" .= secs t1 t3
+                ]
+        LB.appendFile (takeDirectory out </> "suspend.jsonl") $ J.encode result <> "\n"
+        LB.putStrLn $ "suspend " <> J.encode result
+        _ <- peerCmd peer ("wait-msg " <> B.pack (show expected))
+        waitCount "measured RCVD" rcvds expected
+        atomically $ writeTVar forkAcks False
+        threadDelay 2000000
+        census state c
       receive expected = do
         m0 <- readTVarIO msgs
         r <- peerCmd peer "send"
@@ -218,7 +312,8 @@ runMeasured = do
     runExceptT (A.createConnection c0 NRMInteractive 1 True True SCMInvitation Nothing Nothing (IKLinkPQ PQSupportOn) False SMSubscribe) >>= \case
       Left e -> hPutStrLn stderr ("create: " <> show e)
       Right (connId, CCLink cReq _) -> do
-        atomically $ modifyTVar' cids (toShort connId :)
+        cid <- evaluate $ toShort connId
+        atomically $ modifyTVar' cids (cid :)
         peerSend peer ("join " <> strEncode cReq)
   waitCount "measured CON" cons n
   _ <- peerCmd peer ("wait-con " <> B.pack (show n))
@@ -227,25 +322,42 @@ runMeasured = do
   killThread t0
   A.disposeAgentClient c0
   performMajorGC
-  (c1, _) <- startAgent
+  (c1, t1) <- startAgent
   u0 <- readTVarIO ups
   runExceptT (A.subscribeAllConnections c1 False Nothing) >>= either (hPutStrLn stderr . ("subscribe: " <>) . show) pure
   waitCount "UP" ups (u0 + n)
   threadDelay 2000000
   census "S2 restarted and subscribed" c1
-  receive n
-  census "S3 received with receipts" c1
-  sendEach c1 cids n
-  census "S4 sent" c1
-  receive (2 * n)
-  sendEach c1 cids (2 * n)
-  census "S5 received and sent again" c1
-  u1 <- readTVarIO ups
-  A.reconnectAllServers c1
-  waitCount "UP after reconnect" ups (u1 + n)
-  threadDelay 2000000
-  census "S6 reconnected" c1
+  cLast <-
+    if order == "send-first"
+      then do
+        sendFirst c1 n
+        census "S3 sent first" c1
+        receive n
+        census "S4 received after the send" c1
+        suspendDuringSends "S5 suspended during sends" c1 (2 * n)
+        (c2, _) <- restart c1 t1
+        census "S6 restarted and subscribed" c2
+        suspendDuringSends "S7 suspended during the first sends after a restart" c2 (3 * n)
+        pure c2
+      else do
+        receive n
+        census "S3 received with receipts" c1
+        sendEach c1 cids n
+        census "S4 sent" c1
+        receive (2 * n)
+        sendEach c1 cids (2 * n)
+        census "S5 received and sent again" c1
+        u1 <- readTVarIO ups
+        A.reconnectAllServers c1
+        waitCount "UP after reconnect" ups (u1 + n)
+        threadDelay 2000000
+        census "S6 reconnected" c1
+        pure c1
   readTVarIO rcvds >>= \r -> putStrLn ("receipts received: " <> show r)
   peerSend peer "quit"
   hClose (peerIn server)
-  A.disposeAgentClient c1
+  A.disposeAgentClient cLast
+
+suspendDelay :: Int
+suspendDelay = 600000000
