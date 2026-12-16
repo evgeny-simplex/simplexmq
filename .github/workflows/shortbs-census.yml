@@ -13,10 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  PINNED_ORDER: send-first
   CENSUS_RUNS: |
     5000 -N1 -A4m -kc4k -xn -T
-    1000 -N1 -A4m -kc4k -xn -T
-    5000 -N1 -A4m -kc4k -T
 
 jobs:
   census:
