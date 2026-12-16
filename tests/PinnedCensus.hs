@@ -109,10 +109,10 @@ agentSites c = do
     [ site "A1 currentSubs" subs $ \RcvQueueSub {connId, server, rcvId = EntityId rId, rcvPrivateKey} ->
         concat <$> sequence [bsArrays connId, serverArrays server, bsArrays rId, privKeyArrays rcvPrivateKey],
       site "A2 subscrConns" conns bsArrays,
-      site "B1 connLocks" locks bsArrays,
+      site "B1 connLocks" locks (const $ pure []),
       site "B2 asyncCmdWorkers" cmdWorkers $ \(cId, srv_) -> (<>) <$> bsArrays cId <*> maybe (pure []) serverArrays srv_,
       site "B3 smpDeliveryWorkers" deliveryWorkers $ \(srv, EntityId sId) -> (<>) <$> serverArrays srv <*> bsArrays sId,
-      site "C1 invLocks" invs bsArrays,
+      site "C1 invLocks" invs (const $ pure []),
       site "C2 getMsgLocks" getMsgs $ \(srv, EntityId rId) -> (<>) <$> serverArrays srv <*> bsArrays rId,
       site "C3 removedSubs" removed $ \((_, srv), EntityId rId) -> (<>) <$> serverArrays srv <*> bsArrays rId,
       site "D1 smpClients" clients $ \((_, srv, sessKey), _) -> (<>) <$> serverArrays srv <*> maybe (pure []) bsArrays sessKey,
