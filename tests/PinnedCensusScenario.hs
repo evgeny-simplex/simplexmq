@@ -27,7 +27,7 @@ import Data.ByteString.Short (ShortByteString, fromShort, toShort)
 import Data.Either (lefts)
 import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 import qualified Data.List.NonEmpty as L
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Text as T
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import Database.SQLite.Simple (SQLData (..))
@@ -95,7 +95,9 @@ runServerMeasured = do
     let census state = forM_ [state, state <> " again"] $ \state' -> do
           v <- pinnedCensus state' []
           now <- getCurrentTime
-          LB.appendFile out $ J.encode (J.object ["variant" .= label, "n" .= n, "store" .= store, "seconds" .= (realToFrac (diffUTCTime now started) :: Double), "census" .= v]) <> "\n"
+          status <- lines <$> readFile "/proc/self/status"
+          let kib k = listToMaybe [read x :: Int | l <- status, [k', x, "kB"] <- [words l], k' == k]
+          LB.appendFile out $ J.encode (J.object ["variant" .= label, "n" .= n, "store" .= store, "seconds" .= (realToFrac (diffUTCTime now started) :: Double), "rss_kib" .= kib "VmRSS:", "hwm_kib" .= kib "VmHWM:", "census" .= v]) <> "\n"
           putStrLn $ "census " <> state'
     threadDelay 1000000
     census "T0 started"
