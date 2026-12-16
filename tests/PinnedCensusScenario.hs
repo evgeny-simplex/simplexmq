@@ -105,15 +105,19 @@ ackAsync :: AgentClient -> B.ByteString -> MsgMeta -> Maybe B.ByteString -> IO (
 ackAsync c connId MsgMeta {recipient = (msgId, _)} rcpt =
   runExceptT (A.ackMessageAsync c "" connId msgId rcpt) >>= either (hPutStrLn stderr . ("ack: " <>) . show) pure
 
+withReceipts :: IO Bool
+withReceipts = (/= Just "0") <$> lookupEnv "PINNED_RCPT"
+
 processEvents :: String -> AgentClient -> Counters -> IO ()
 processEvents name c Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} = do
   myThreadId >>= (`labelThread` ("scenario events " <> name))
+  rcpt <- withReceipts
   forever $
     atomically (readTBQueue (subQ c)) >>= \case
       (_, connId, AEvt SAEConn ev) -> case ev of
         CONF confId _ _ _ -> void . forkIO $ runExceptT (A.allowConnection c connId confId (B.pack name)) >>= either (hPutStrLn stderr . ("allow: " <>) . show) pure
         CON _ -> incr cons
-        MSG meta _ _ -> ack connId meta (Just "rcpt") >> incr msgs
+        MSG meta _ _ -> ack connId meta (if rcpt then Just "rcpt" else Nothing) >> incr msgs
         RCVD meta _ -> ack connId meta Nothing >> incr rcvds
         SENT {} -> incr sents
         ERR e -> hPutStrLn stderr (name <> " ERR " <> show e)
@@ -234,6 +238,7 @@ runMeasured = do
   sampleSeconds <- maybe 10 read <$> lookupEnv "PINNED_SAMPLE"
   heapFile <- lookupEnv "PINNED_HEAP"
   stopAfter <- fromMaybe "S5" <$> lookupEnv "PINNED_STOP"
+  rcpt <- withReceipts
   server <- spawnRole "server"
   peer <- spawnRole "peer"
   cs@Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} <- newCounters
@@ -287,7 +292,7 @@ runMeasured = do
         phase "S3 wait peer MSG"
         _ <- peerCmd peer ("wait-msg " <> B.pack (show expected))
         phase "S3 wait RCVD"
-        waitCount "measured RCVD" rcvds expected
+        when rcpt $ waitCount "measured RCVD" rcvds expected
         tEnd <- getCurrentTime
         putStrLn $ "S3 all done: " <> show (diffUTCTime tEnd started)
         threadDelay 2000000
@@ -327,7 +332,7 @@ runMeasured = do
         LB.appendFile (takeDirectory out </> "suspend.jsonl") $ J.encode result <> "\n"
         LB.putStrLn $ "suspend " <> J.encode result
         _ <- peerCmd peer ("wait-msg " <> B.pack (show expected))
-        waitCount "measured RCVD" rcvds expected
+        when rcpt $ waitCount "measured RCVD" rcvds expected
         atomically $ writeTVar forkAcks False
         threadDelay 2000000
         census state c
@@ -336,7 +341,7 @@ runMeasured = do
         r <- peerCmd peer "send"
         putStrLn $ "peer sent: " <> r
         waitCount "measured MSG" msgs (m0 + n)
-        _ <- peerCmd peer ("wait-rcvd " <> B.pack (show expected))
+        when rcpt . void $ peerCmd peer ("wait-rcvd " <> B.pack (show expected))
         threadDelay 2000000
       sendEach c cids expected = do
         k <- sendAll c sents cids "measured message"
