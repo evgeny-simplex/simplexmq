@@ -292,6 +292,11 @@ import Control.Logger.Simple
 import Control.Monad
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Except
+import Crypto.Error (throwCryptoError)
+import qualified Crypto.PubKey.Curve25519 as X25519
+import qualified Crypto.PubKey.Curve448 as X448
+import qualified Crypto.PubKey.Ed25519 as Ed25519
+import qualified Crypto.PubKey.Ed448 as Ed448
 import Crypto.Random (ChaChaDRG)
 import Data.Bifunctor (first)
 import qualified Data.Aeson as J
@@ -2531,7 +2536,7 @@ getSubscriptionServers db onlyNeeded =
 -- TODO [certs rcv] check index for getting queues with service present
 getUserServerRcvQueueSubs :: DB.Connection -> UserId -> SMPServer -> Bool -> ServiceAssoc -> Int -> Maybe SMP.RecipientId -> IO [RcvQueueSub]
 getUserServerRcvQueueSubs db userId srv@(SMPServer h p kh) onlyNeeded hasService limit cursor_ =
-  map (toServerRcvQueueSub srv) <$> case cursor_ of
+  mapM (E.evaluate . packRcvQueueSub . toServerRcvQueueSub srv) =<< case cursor_ of
     Nothing -> DB.query db (q <> orderLimit) (userId, h, p, kh, limit)
     Just cursor -> DB.query db (q <> " AND q.rcv_id > ? " <> orderLimit) (userId, h, p, kh, cursor, limit)
   where
@@ -2955,6 +2960,17 @@ type RcvQueueSubRow = (UserId, ConnId, SMP.RecipientId, SMP.RcvPrivateAuthKey) :
 
 toRcvQueueSub :: (NonEmpty TransportHost, ServiceName, C.KeyHash) :. RcvQueueSubRow -> RcvQueueSub
 toRcvQueueSub ((host, port, keyHash) :. r) = toServerRcvQueueSub (SMPServer host port keyHash) r
+
+packRcvQueueSub :: RcvQueueSub -> RcvQueueSub
+packRcvQueueSub RcvQueueSub {userId, connId, server, rcvId = EntityId rId, rcvPrivateKey = C.APrivateAuthKey a pk, status, enableNtfs, clientNoticeId, dbQueueId, primary, dbReplaceQueueId} =
+  RcvQueueSub {userId, connId = B.copy connId, server, rcvId = EntityId (B.copy rId), rcvPrivateKey = C.APrivateAuthKey a (copyPrivateKey pk), status, enableNtfs, clientNoticeId, dbQueueId, primary, dbReplaceQueueId}
+
+copyPrivateKey :: C.PrivateKey a -> C.PrivateKey a
+copyPrivateKey = \case
+  C.PrivateKeyEd25519 k -> C.PrivateKeyEd25519 $ throwCryptoError $ Ed25519.secretKey k
+  C.PrivateKeyEd448 k -> C.PrivateKeyEd448 $ throwCryptoError $ Ed448.secretKey k
+  C.PrivateKeyX25519 k -> C.PrivateKeyX25519 $ throwCryptoError $ X25519.secretKey k
+  C.PrivateKeyX448 k -> C.PrivateKeyX448 $ throwCryptoError $ X448.secretKey k
 
 toServerRcvQueueSub :: SMPServer -> RcvQueueSubRow -> RcvQueueSub
 toServerRcvQueueSub server ((userId, connId, rcvId, rcvPrivateKey) :. (status, enableNtfs_, clientNoticeId, dbQueueId, BI primary, dbReplaceQueueId)) =
