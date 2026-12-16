@@ -214,6 +214,7 @@ import Data.Bifunctor (bimap, first, second)
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString, toShort)
 import Data.Composition ((.:), (.:.))
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (isRight, partitionEithers)
@@ -384,9 +385,9 @@ data AgentClient = AgentClient
     agentState :: TVar AgentState,
     getMsgLocks :: TMap (SMPServer, SMP.RecipientId) (TMVar ()),
     -- locks to prevent concurrent operations with connection
-    connLocks :: TMap ConnId Lock,
+    connLocks :: TMap ShortByteString Lock,
     -- locks to prevent concurrent operations with connection request invitations
-    invLocks :: TMap ByteString Lock,
+    invLocks :: TMap ShortByteString Lock,
     -- lock to prevent concurrency between periodic and async connection deletions
     deleteLock :: Lock,
     -- smpSubWorkers for SMP servers sessions
@@ -1095,7 +1096,7 @@ withConnLock c connId name = ExceptT . withConnLock' c connId name . runExceptT
 
 withConnLock' :: AgentClient -> ConnId -> Text -> AM' a -> AM' a
 withConnLock' _ "" _ = id
-withConnLock' AgentClient {connLocks} connId name = withLockMap connLocks connId name
+withConnLock' AgentClient {connLocks} connId name = withLockMap connLocks (toShort connId) name
 {-# INLINE withConnLock' #-}
 
 withInvLock :: AgentClient -> ByteString -> Text -> AM a -> AM a
@@ -1103,11 +1104,11 @@ withInvLock c key name = ExceptT . withInvLock' c key name . runExceptT
 {-# INLINE withInvLock #-}
 
 withInvLock' :: AgentClient -> ByteString -> Text -> AM' a -> AM' a
-withInvLock' AgentClient {invLocks} = withLockMap invLocks
+withInvLock' AgentClient {invLocks} = withLockMap invLocks . toShort
 {-# INLINE withInvLock' #-}
 
 withConnLocks :: AgentClient -> Set ConnId -> Text -> AM' a -> AM' a
-withConnLocks AgentClient {connLocks} = withLocksMap connLocks
+withConnLocks AgentClient {connLocks} = withLocksMap connLocks . S.map toShort
 {-# INLINE withConnLocks #-}
 
 withLockMap :: (Ord k, MonadUnliftIO m) => TMap k Lock -> k -> Text -> m a -> m a
