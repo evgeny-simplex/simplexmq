@@ -30,7 +30,9 @@ import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
 import Simplex.Messaging.Transport (TLS, Transport (..))
 -- import Simplex.Messaging.Transport.WebSockets (WS)
 import System.Directory (createDirectoryIfMissing, listDirectory, removePathForcibly)
-import System.Environment (getArgs, setEnv, withArgs)
+import PinnedCensusScenario (pinnedCensusRole)
+import System.Environment (getArgs, lookupEnv, setEnv, withArgs)
+import System.Exit (exitSuccess)
 import System.FilePath ((</>))
 import Test.Hspec hiding (fit, it)
 import Test.Hspec.Core.Runner (defaultConfig, evalSpec, evaluateResult, readConfig, runSpecForest)
@@ -72,6 +74,7 @@ logCfg = LogConfig {lc_file = Nothing, lc_stderr = True}
 
 main :: IO ()
 main = do
+  lookupEnv "PINNED_ROLE" >>= mapM_ (\role -> pinnedCensusRole role >> exitSuccess)
   setLogLevel testLogLevel
   withGlobalLogging logCfg $ do
     setEnv "APNS_KEY_ID" "H82WD9K9AQ"
