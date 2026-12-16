@@ -1394,7 +1394,9 @@ sendBlock ProtocolClient {client_ = PClient {connected, sentCommands, sndQ, msgQ
     send = do
       let !reqs = M.fromList $ map (\r@Request {corrId} -> (corrId, r)) rs
       sendOrFail $ TM.union reqs sentCommands >> tryWriteTBQueue sndQ t
-    get sent = if sent then getResponses else withAsync (sendOrFail (True <$ writeTBQueue sndQ t) `E.onException` removeRequests) (const getResponses)
+    get sent = do
+      unless sent $ void (sendOrFail (True <$ writeTBQueue sndQ t)) `E.onException` removeRequests
+      getResponses
     removeRequests = do
       let !corrIds = S.fromList $ map (\Request {corrId} -> corrId) rs
       atomically $ TM.withoutKeys corrIds sentCommands
