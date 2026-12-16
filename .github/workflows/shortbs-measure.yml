@@ -1,0 +1,128 @@
+name: shortbs-measure
+
+on:
+  push:
+    branches:
+      - ep/shortbs-m-*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shortbs-measure-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Haskell
+        uses: simplex-chat/setup-haskell-action@v2
+        with:
+          ghc-version: 9.14.2
+          cabal-version: 3.16.1.0
+
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libffi-dev libgmp-dev libnuma-dev libssl-dev zlib1g-dev libpq-dev libsqlite3-dev
+
+      - name: Restore cabal store
+        uses: actions/cache@v4
+        with:
+          path: ~/.cabal/store
+          key: shortbs-measure-store-${{ hashFiles('cabal.project', 'simplexmq.cabal') }}
+          restore-keys: shortbs-measure-store-
+
+      - name: Build tests at -O1
+        run: |
+          cabal update
+          cabal build --enable-tests --jobs=$(nproc) -fserver_postgres --ghc-options=-O1 simplexmq-test
+          mkdir -p bin
+          cp "$(cabal list-bin --enable-tests -fserver_postgres --ghc-options=-O1 simplexmq-test | tail -n 1)" bin/simplexmq-test
+
+      - name: Upload test binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: simplexmq-test-${{ github.sha }}
+          path: bin/simplexmq-test
+          retention-days: 3
+
+  census:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: agent-receive-first
+            role: measured
+            env: PINNED_ORDER=receive-first PINNED_N=5000
+            rts: -N1 -A4m -kc4k -xn -T
+          - run: agent-send-first
+            role: measured
+            env: PINNED_ORDER=send-first PINNED_N=5000
+            rts: -N1 -A4m -kc4k -xn -T
+          - run: server-memory
+            role: srv-measured
+            env: PINNED_STORE=memory PINNED_N=100000
+            rts: -N -A16m -F1.2 -T
+          - run: server-postgres
+            role: srv-measured
+            env: PINNED_STORE=postgres PINNED_N=100000
+            rts: -N -A16m -F1.2 -T
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    env:
+      PGHOST: localhost
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libnuma-dev libpq-dev jq
+
+      - name: Download test binary
+        uses: actions/download-artifact@v4
+        with:
+          name: simplexmq-test-${{ github.sha }}
+          path: bin
+
+      - name: Census
+        run: |
+          chmod +x bin/simplexmq-test
+          mkdir -p tests/tmp results
+          label="$(git log -1 --format=%s | cut -c 1-60) | ${{ matrix.run }} | ${{ matrix.rts }}"
+          start=$SECONDS
+          env ${{ matrix.env }} PINNED_ROLE=${{ matrix.role }} PINNED_OUT=results/census.jsonl PINNED_LABEL="$label" PINNED_PORT_BASE=16000 \
+            timeout 16200 bin/simplexmq-test +RTS ${{ matrix.rts }} -RTS
+          echo "took $((SECONDS - start)) s"
+          jq -c '{state: .census.state, seconds, blocks: .census.rts.small_blocks, filled: .census.rts.small_filled, live: .census.rts.live_bytes, large: .census.rts.large_objects_bytes, mem: .census.rts.mem_in_use_bytes, threads: .census.threads, cpu: .census.cpu_seconds}' results/census.jsonl
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shortbs-measure-${{ matrix.run }}-${{ github.sha }}
+          path: results
+          retention-days: 14
+          if-no-files-found: warn
