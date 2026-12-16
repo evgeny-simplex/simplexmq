@@ -123,6 +123,8 @@ module Simplex.Messaging.Client
     authTransmission,
     pClientSndQ,
     pClientSentCommandsCount,
+    pClientSentCommands,
+    Request (..),
     smpClientStub,
     sendProtocolCommand_,
 
@@ -772,6 +774,9 @@ closeProtocolClient = mapM_ (deRefWeak >=> mapM_ killThread) . action
 
 pClientSentCommandsCount :: ProtocolClient v err msg -> IO Int
 pClientSentCommandsCount ProtocolClient {client_ = PClient {sentCommands}} = M.size <$> readTVarIO sentCommands
+
+pClientSentCommands :: ProtocolClient v err msg -> TMap CorrId (Request err msg)
+pClientSentCommands ProtocolClient {client_ = PClient {sentCommands}} = sentCommands
 
 -- | SMP client error type.
 data ProtocolClientError err

@@ -43,9 +43,10 @@ import GHC.IO (IO (..))
 import Simplex.Messaging.Agent.Client (AgentClient (..), SMPConnectedClient (..), SessionVar (..))
 import Simplex.Messaging.Agent.Store (RcvQueueSub (..))
 import Simplex.Messaging.Agent.TSessionSubs (SessSubs (..), TSessionSubs (..))
-import Simplex.Messaging.Client (ProtocolClient (..))
+import qualified Data.List.NonEmpty as L
+import Simplex.Messaging.Client (ProtocolClient (..), Request (..), ServerTransmission (..), pClientSentCommands)
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Protocol (ProtocolServer (..))
+import Simplex.Messaging.Protocol (BrokerMsg (..), Cmd (..), Command (..), CorrId (..), EncRcvMsgBody (..), ProtocolServer (..), RcvMessage (..))
 import Simplex.Messaging.Transport (EntityId (..), THandleAuth (..), THandleParams (..), TransportPeer (..))
 import System.CPUTime (getCPUTime)
 import System.Mem (performBlockingMajorGC)
@@ -105,6 +106,14 @@ agentSites c = do
   params <- fmap catMaybes . forM clients $ \(_, v) -> (>>= either (const Nothing) (Just . thParams . connectedClient)) <$> atomically (tryReadTMVar (sessionVar v))
   stats <- M.keys <$> readTVarIO (smpServersStats c)
   subWorkers <- M.keys <$> readTVarIO (smpSubWorkers c)
+  sentReqs <- fmap concat . forM clients $ \(_, v) ->
+    atomically (tryReadTMVar (sessionVar v)) >>= \case
+      Just (Right SMPConnectedClient {connectedClient = smp}) -> M.elems <$> readTVarIO (pClientSentCommands smp)
+      _ -> pure []
+  msgQBatches <- atomically $ do
+    xs <- flushTBQueue (msgQ c)
+    mapM_ (writeTBQueue (msgQ c)) xs
+    pure xs
   sequence
     [ site "A1 currentSubs" subs $ \RcvQueueSub {connId, server, rcvId = EntityId rId, rcvPrivateKey} ->
         concat <$> sequence [bsArrays connId, serverArrays server, bsArrays rId, privKeyArrays rcvPrivateKey],
@@ -118,8 +127,27 @@ agentSites c = do
       site "D1 smpClients" clients $ \((_, srv, sessKey), _) -> (<>) <$> serverArrays srv <*> maybe (pure []) bsArrays sessKey,
       site "D1 smpClient params" params $ \THandleParams {sessionId, thAuth} -> (<>) <$> bsArrays sessionId <*> maybe (pure []) authArrays thAuth,
       site "D1 smpServersStats" stats (serverArrays . snd),
-      site "D1 smpSubWorkers" subWorkers $ \(_, srv, sessKey) -> (<>) <$> serverArrays srv <*> maybe (pure []) bsArrays sessKey
+      site "D1 smpSubWorkers" subWorkers $ \(_, srv, sessKey) -> (<>) <$> serverArrays srv <*> maybe (pure []) bsArrays sessKey,
+      site "E1 sentCommands" sentReqs $ \Request {corrId = CorrId cId, entityId = EntityId eId, command} ->
+        concat <$> sequence [bsArrays cId, bsArrays eId, cmdArrays command],
+      site "E2 msgQ" (concatMap (\(_, _, ts) -> L.toList ts) msgQBatches) $ \(EntityId eId, t) -> (<>) <$> bsArrays eId <*> stArrays t
     ]
+  where
+    cmdArrays :: Cmd -> IO [PinnedArray]
+    cmdArrays (Cmd _ cmd) = case cmd of
+      SEND _ body -> bsArrays body
+      ACK msgId -> bsArrays msgId
+      _ -> pure []
+    stArrays :: ServerTransmission e BrokerMsg -> IO [PinnedArray]
+    stArrays = \case
+      STEvent (Right m) -> msgArrays m
+      STResponse cmd (Right m) -> (<>) <$> cmdArrays cmd <*> msgArrays m
+      STResponse cmd _ -> cmdArrays cmd
+      _ -> pure []
+    msgArrays :: BrokerMsg -> IO [PinnedArray]
+    msgArrays = \case
+      MSG RcvMessage {msgId, msgBody = EncRcvMsgBody b} -> (<>) <$> bsArrays msgId <*> bsArrays b
+      _ -> pure []
 
 statNames :: [J.Key]
 statNames =
