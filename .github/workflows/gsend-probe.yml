@@ -93,7 +93,7 @@ jobs:
           cp "$(cabal list-bin --enable-tests --ghc-options="$opts" simplexmq-test | tail -n 1)" "$RUNNER_TEMP/simplexmq-test"
           ls -la "$RUNNER_TEMP/simplexmq-test"
 
-      - name: Probe
+      - name: Start probe
         env:
           PINNED_ORDER: send-first
           PINNED_N: ${{ matrix.n }}
@@ -107,12 +107,48 @@ jobs:
           mkdir -p tests/tmp results
           rm -rf tests/tmp/90*
           if [ -n "$PINNED_HEAP_FILE" ]; then export PINNED_HEAP="$PINNED_HEAP_FILE"; fi
-          label="$(git log -1 --format=%s | cut -c 1-60) | ${{ matrix.name }}"
-          start=$SECONDS
-          PINNED_ROLE=measured PINNED_OUT=results/census.jsonl PINNED_LABEL="$label" PINNED_PORT_BASE=16000 \
-            timeout 19000 "$RUNNER_TEMP/simplexmq-test" +RTS ${{ matrix.rts }} -RTS || echo "::error::run failed: $?"
-          echo "took $((SECONDS - start)) s"
-          ls -la results . | head -50
+          export PINNED_ROLE=measured PINNED_OUT=results/census.jsonl PINNED_PORT_BASE=16000
+          export PINNED_LABEL="$(git log -1 --format=%s | cut -c 1-60) | ${{ matrix.name }}"
+          nohup timeout 19000 "$RUNNER_TEMP/simplexmq-test" +RTS ${{ matrix.rts }} -RTS > results/probe.log 2>&1 &
+          echo $! > "$RUNNER_TEMP/probe.pid"
+
+      - name: Wait for the S3 census
+        run: |
+          for i in $(seq 1 360); do
+            if grep -q '"state":"S3 sent first"' results/states.jsonl 2>/dev/null; then break; fi
+            if ! kill -0 "$(cat "$RUNNER_TEMP/probe.pid")" 2>/dev/null; then break; fi
+            sleep 10
+          done
+          tail -n 40 results/probe.log
+
+      - name: Upload S3 results
+        uses: actions/upload-artifact@v7
+        with:
+          name: gsend-probe-${{ matrix.name }}-s3-${{ github.sha }}
+          path: results
+          retention-days: 14
+
+      - name: Wait for the S4 census
+        run: |
+          for i in $(seq 1 720); do
+            if grep -q '"state":"S4 received after the send"' results/states.jsonl 2>/dev/null; then break; fi
+            if ! kill -0 "$(cat "$RUNNER_TEMP/probe.pid")" 2>/dev/null; then break; fi
+            sleep 10
+          done
+          tail -n 40 results/probe.log
+
+      - name: Upload S4 results
+        uses: actions/upload-artifact@v7
+        with:
+          name: gsend-probe-${{ matrix.name }}-s4-${{ github.sha }}
+          path: results
+          retention-days: 14
+
+      - name: Wait for the end
+        run: |
+          pid="$(cat "$RUNNER_TEMP/probe.pid")"
+          while kill -0 "$pid" 2>/dev/null; do sleep 10; done
+          tail -n 80 results/probe.log
           jq -c '{state: .census.state, blocks: .census.rts.small_blocks, live: .census.rts.live_bytes, large: .census.rts.large_objects_bytes, mem: .census.rts.mem_in_use_bytes}' results/census.jsonl || true
 
       - name: Upload results
