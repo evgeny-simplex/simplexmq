@@ -1,5 +1,6 @@
 #include "Rts.h"
 #include <stdint.h>
+#include <string.h>
 
 enum {
   PC_SMALL_BLOCKS,
@@ -107,6 +108,30 @@ static void census_list(void *user, bdescr *head)
       census_large_object(c, bd);
     }
   }
+}
+
+HsInt pinned_block_sample(uint64_t block_start, uint64_t *out, HsInt max_arrays)
+{
+  bdescr *bd = Bdescr((StgPtr)(uintptr_t)block_start);
+  if ((StgPtr)(uintptr_t)block_start != bd->start || !(bd->flags & BF_PINNED)) return -1;
+  StgPtr p = bd->start;
+  HsInt n = 0;
+  while (p < bd->free && n < max_arrays) {
+    if (*p == 0) {
+      p++;
+      continue;
+    }
+    if (((StgClosure *)p)->header.info != &stg_ARR_WORDS_info) break;
+    StgArrBytes *a = (StgArrBytes *)p;
+    uint64_t head[2] = {0, 0};
+    memcpy(head, a->payload, a->bytes < 16 ? a->bytes : 16);
+    out[3 * n] = a->bytes;
+    out[3 * n + 1] = head[0];
+    out[3 * n + 2] = head[1];
+    n++;
+    p += sizeofW(StgArrBytes) + ROUNDUP_BYTES_TO_WDS(a->bytes);
+  }
+  return n;
 }
 
 HsInt pinned_census_last_gc_major(void)
