@@ -104,11 +104,16 @@ heapCensusIPE hpFile = do
 
 rtsProbe :: IO J.Value
 rtsProbe = do
-  RTSStats {gcs, major_gcs, max_mem_in_use_bytes, gc = GCDetails {gcdetails_live_bytes, gcdetails_large_objects_bytes, gcdetails_mem_in_use_bytes}} <- getRTSStats
+  RTSStats {gcs, major_gcs, max_mem_in_use_bytes, allocated_bytes, copied_bytes, mutator_cpu_ns, gc_cpu_ns, nonmoving_gc_cpu_ns, gc = GCDetails {gcdetails_live_bytes, gcdetails_large_objects_bytes, gcdetails_mem_in_use_bytes}} <- getRTSStats
   pure $
     J.object
       [ "gcs" .= gcs,
         "major_gcs" .= major_gcs,
+        "allocated" .= allocated_bytes,
+        "copied" .= copied_bytes,
+        "mutator_cpu_ns" .= mutator_cpu_ns,
+        "gc_cpu_ns" .= gc_cpu_ns,
+        "nonmoving_gc_cpu_ns" .= nonmoving_gc_cpu_ns,
         "live" .= gcdetails_live_bytes,
         "large" .= gcdetails_large_objects_bytes,
         "mem" .= gcdetails_mem_in_use_bytes,
