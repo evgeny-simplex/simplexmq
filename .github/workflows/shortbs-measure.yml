@@ -62,14 +62,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - run: agent-receive-first
-            role: measured
-            env: PINNED_ORDER=receive-first PINNED_N=5000
-            rts: -N1 -A4m -kc4k -xn -T
-          - run: agent-send-first
-            role: measured
-            env: PINNED_ORDER=send-first PINNED_N=5000
-            rts: -N1 -A4m -kc4k -xn -T
           - run: server-memory
             role: srv-measured
             env: PINNED_STORE=memory PINNED_N=100000
