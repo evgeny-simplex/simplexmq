@@ -25,41 +25,11 @@ jobs:
             rcpt: 1
             rts: -N1 -A4m -kc4k -xn -T
             heap: ""
-          - name: n5000-copy
-            n: 5000
-            rcpt: 1
-            rts: -N1 -A4m -kc4k -T -hi --no-automatic-heap-samples
-            heap: simplexmq-test.hp
           - name: n5000-xn-norcpt
             n: 5000
             rcpt: 0
             rts: -N1 -A4m -kc4k -xn -T
             heap: ""
-          - name: n5000-copy-norcpt
-            n: 5000
-            rcpt: 0
-            rts: -N1 -A4m -kc4k -T -hi --no-automatic-heap-samples
-            heap: simplexmq-test.hp
-          - name: n1000-xn
-            n: 1000
-            rcpt: 1
-            rts: -N1 -A4m -kc4k -xn -T
-            heap: ""
-          - name: n1000-copy
-            n: 1000
-            rcpt: 1
-            rts: -N1 -A4m -kc4k -T -hi --no-automatic-heap-samples
-            heap: simplexmq-test.hp
-          - name: n250-xn
-            n: 250
-            rcpt: 1
-            rts: -N1 -A4m -kc4k -xn -T
-            heap: ""
-          - name: n250-copy
-            n: 250
-            rcpt: 1
-            rts: -N1 -A4m -kc4k -T -hi --no-automatic-heap-samples
-            heap: simplexmq-test.hp
     name: ${{ matrix.name }}
     steps:
       - name: Checkout code
