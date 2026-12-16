@@ -415,13 +415,13 @@ getAgentWorker = getAgentWorker' id pure
 
 getAgentWorker' :: forall a k e m. (Ord k, Show k, AnyError e, MonadUnliftIO m) => (a -> Worker) -> (Worker -> STM a) -> String -> Bool -> AgentClient -> k -> TMap k a -> (a -> ExceptT e m ()) -> m a
 getAgentWorker' toW fromW name hasWork c@AgentClient {agentEnv} key ws work = do
-  lookupOrInsertWorker >>= \w -> runWorker w $> w
+  liftIO (TM.lookupOrInsertIO key createWorker ws) >>= either pure whenExists >>= \w -> runWorker w $> w
   where
     getWorker = TM.lookup key ws
     createWorker = fromW =<< newWorker c
-    lookupOrInsertWorker
-      | hasWork = atomically $ getWorker >>= maybe (createWorker >>= \w -> w <$ TM.insert key w ws) (\w -> hasWorkToDo (toW w) $> w)
-      | otherwise = either id id <$> liftIO (TM.lookupOrInsertIO key createWorker ws)
+    whenExists w
+      | hasWork = atomically $ hasWorkToDo (toW w) $> w
+      | otherwise = pure w
     runWorker w = runWorkerAsync (toW w) runWork
       where
         runWork :: m ()
