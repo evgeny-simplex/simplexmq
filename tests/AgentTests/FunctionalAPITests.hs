@@ -546,6 +546,8 @@ functionalAPITests ps = do
       testSuspendingAgentTimeout ps
     it "should send messages queued after file is sent before agent is suspended" $
       testSuspendingAgentCompleteSendingFile ps
+    it "should suspend agent after the sends in progress complete" $
+      testSuspendingAgentWhileSending ps
   describe "Batching SMP commands" $ do
     it "should subscribe to multiple (200) subscriptions with batching" $
       testBatchedSubscriptions 200 20 ps
@@ -3463,6 +3465,28 @@ testSuspendingAgentCompleteSendingFile ps =
     waitSuspendedOp c op = atomically $ readTVar (op c) >>= checkSTM . opSuspended
     suspendedOps :: AgentClient -> IO [Bool]
     suspendedOps c = mapM (\op -> opSuspended <$> readTVarIO (op c)) [rcvNetworkOp, sndFilesOp, msgDeliveryOp]
+
+testSuspendingAgentWhileSending :: HasTestEnv => (ASrvTransport, AStoreType) -> IO ()
+testSuspendingAgentWhileSending (t, msType) =
+  withSmpServerConfigOn t (updateCfg (cfgMS msType) $ \cfg' -> cfg' {authErrorDelay = 3000000}) testPort $ \_ ->
+    withAgent 2 agentCfg initAgentServers testDB2 $ \b -> do
+      a <- getSMPAgentClient' 1 agentCfg initAgentServers testDB
+      (bId1, bId2) <- runRight $ do
+        (aId1, bId1) <- makeConnection a b
+        (_, bId2) <- makeConnection a b
+        deleteConnection b aId1
+        pure (bId1, bId2)
+      disposeAgentClient a
+      a' <- getSMPAgentClient' 3 agentCfg initAgentServers testDB
+      runRight_ $ do
+        msgId1 <- sendMessage a' bId1 SMP.noMsgFlags "hello"
+        liftIO $ threadDelay 500000
+        msgId2 <- sendMessage a' bId2 SMP.noMsgFlags "hello"
+        get a' ##> ("", bId2, SENT msgId2)
+        liftIO $ suspendAgent a' 10000000
+        get a' =##> \case ("", c, MERR mId (SMP _ AUTH)) -> c == bId1 && mId == msgId1; _ -> False
+        nGet a' ##> ("", "", SUSPENDED)
+      disposeAgentClient a'
 
 testBatchedSubscriptions :: HasTestEnv => Int -> Int -> (ASrvTransport, AStoreType) -> IO ()
 testBatchedSubscriptions nCreate nDel ps@(t, ASType qsType _) = do
