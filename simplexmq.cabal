@@ -576,6 +576,7 @@ test-suite simplexmq-test
       FileDescriptionTests
       RemoteControl
       NamesResolverServer
+      GroupSendProbe
       PinnedCensus
       PinnedCensusScenario
       RSLVTests
@@ -618,6 +619,7 @@ test-suite simplexmq-test
       apps/common
   c-sources:
       tests/pinned_census.c
+      tests/gsend_probe.c
   default-extensions:
       StrictData
   -- add -fhpc to ghc-options to run tests with coverage

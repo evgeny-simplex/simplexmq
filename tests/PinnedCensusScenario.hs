@@ -7,6 +7,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TupleSections #-}
 {-# LANGUAGE TypeApplications #-}
 
 module PinnedCensusScenario (pinnedCensusRole) where
@@ -24,10 +25,13 @@ import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.ByteString.Short (ShortByteString, fromShort, toShort)
 import Data.Either (lefts)
+import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Text as T
-import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import Database.SQLite.Simple (SQLData (..))
+import GHC.Conc.Sync (labelThread, listThreads, myThreadId, threadStatus)
+import GroupSendProbe (agentProbe, dbProbe, heapCensusIPE, rtsProbe, threadCensus)
 import PinnedCensus (agentSites, pinnedCensus)
 import SMPAgentClient (agentCfg, initAgentServers)
 import SMPClient (cfgMS, testPort, withSmpServerConfigOn)
@@ -102,7 +106,8 @@ ackAsync c connId MsgMeta {recipient = (msgId, _)} rcpt =
   runExceptT (A.ackMessageAsync c "" connId msgId rcpt) >>= either (hPutStrLn stderr . ("ack: " <>) . show) pure
 
 processEvents :: String -> AgentClient -> Counters -> IO ()
-processEvents name c Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} =
+processEvents name c Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} = do
+  myThreadId >>= (`labelThread` ("scenario events " <> name))
   forever $
     atomically (readTBQueue (subQ c)) >>= \case
       (_, connId, AEvt SAEConn ev) -> case ev of
@@ -225,16 +230,30 @@ runMeasured = do
   label <- fromMaybe "baseline" <$> lookupEnv "PINNED_LABEL"
   order <- fromMaybe "receive-first" <$> lookupEnv "PINNED_ORDER"
   groupSize <- maybe 250 read <$> lookupEnv "PINNED_GROUP"
+  idleSeconds <- maybe 600 read <$> lookupEnv "PINNED_IDLE"
+  sampleSeconds <- maybe 10 read <$> lookupEnv "PINNED_SAMPLE"
+  heapFile <- lookupEnv "PINNED_HEAP"
+  stopAfter <- fromMaybe "S5" <$> lookupEnv "PINNED_STOP"
   server <- spawnRole "server"
   peer <- spawnRole "peer"
   cs@Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} <- newCounters
   started <- getCurrentTime
+  phaseV <- newTVarIO "S0"
+  agentV <- newTVarIO Nothing
+  let probeDir = takeDirectory out
+      pe = ProbeEnv {probeDir, probeStarted = started, probePhase = phaseV, probeAgent = agentV, probeCounters = cs}
+      phase p = atomically (writeTVar phaseV p) >> putStrLn ("phase " <> p)
+  _ <- forkIO $ runSampler pe sampleSeconds
   let dbA = testPath "agent-a.db"
       startAgent = do
         c <- getSMPAgentClient' 1 scenarioCfg scenarioServers dbA
+        atomically $ writeTVar agentV (Just c)
         t <- forkIO $ processEvents "measured" c cs
         pure (c, t)
-      census state c = forM_ [state, state <> " again"] $ \state' -> do
+      census state c = do
+        fullCensus pe state c heapFile
+        census' state c
+      census' state c = forM_ [state, state <> " again"] $ \state' -> do
         sites <- agentSites c
         v <- pinnedCensus state' sites
         now <- getCurrentTime
@@ -253,12 +272,24 @@ runMeasured = do
       sendFirst c expected = do
         (keys, rowBytes) <- memberConnIds c
         putStrLn $ "member rows: " <> show (length keys) <> ", pinned bytes per row " <> show rowBytes <> ", groups of " <> show groupSize
-        forM_ (chunks keys) $ \group -> do
+        _ <- forkIO $ midCensuses pe c [30, 120, 300, 600]
+        forM_ (zip [1 :: Int ..] $ chunks keys) $ \(i, group) -> do
           s0 <- readTVarIO sents
+          phase $ "S3 call " <> show i
+          t0 <- getCurrentTime
           sendBatch c group "measured message"
+          t1 <- getCurrentTime
+          putStrLn $ "sendMessages " <> show i <> ": " <> show (length group) <> " connections, " <> show (diffUTCTime t1 t0)
+          phase $ "S3 wait SENT " <> show i
           waitCount "measured SENT" sents (s0 + length group)
+          t2 <- getCurrentTime
+          putStrLn $ "SENT " <> show i <> ": " <> show (diffUTCTime t2 t1)
+        phase "S3 wait peer MSG"
         _ <- peerCmd peer ("wait-msg " <> B.pack (show expected))
+        phase "S3 wait RCVD"
         waitCount "measured RCVD" rcvds expected
+        tEnd <- getCurrentTime
+        putStrLn $ "S3 all done: " <> show (diffUTCTime tEnd started)
         threadDelay 2000000
       chunks xs = case splitAt groupSize xs of
         ([], _) -> []
@@ -340,13 +371,23 @@ runMeasured = do
       then do
         sendFirst c1 n
         census "S3 sent first" c1
+        phase "S3 idle"
+        threadDelay $ idleSeconds * 1000000
+        census "S3 idle" c1
+        phase "S4 receive"
         receive n
         census "S4 received after the send" c1
+        phase "S5 suspend during sends"
         suspendDuringSends "S5 suspended during sends" c1 (n + groupSize)
-        (c2, _) <- restart c1 t1
-        census "S6 restarted and subscribed" c2
-        suspendDuringSends "S7 suspended during the first sends after a restart" c2 (n + 2 * groupSize)
-        pure c2
+        if stopAfter == "S5"
+          then pure c1
+          else do
+            phase "S6 restart"
+            (c2, _) <- restart c1 t1
+            census "S6 restarted and subscribed" c2
+            phase "S7 suspend during sends"
+            suspendDuringSends "S7 suspended during the first sends after a restart" c2 (n + 2 * groupSize)
+            pure c2
       else do
         receive n
         census "S3 received with receipts" c1
@@ -368,3 +409,63 @@ runMeasured = do
 
 suspendDelay :: Int
 suspendDelay = 600000000
+
+data ProbeEnv = ProbeEnv
+  { probeDir :: FilePath,
+    probeStarted :: UTCTime,
+    probePhase :: TVar String,
+    probeAgent :: TVar (Maybe AgentClient),
+    probeCounters :: Counters
+  }
+
+probeSeconds :: ProbeEnv -> IO Double
+probeSeconds ProbeEnv {probeStarted} = realToFrac . (`diffUTCTime` probeStarted) <$> getCurrentTime
+
+runSampler :: ProbeEnv -> Int -> IO ()
+runSampler pe@ProbeEnv {probeDir, probePhase, probeAgent, probeCounters = Counters {cons, msgs, rcvds, sents, ups}} secs = do
+  myThreadId >>= (`labelThread` "probe sampler")
+  forever $ do
+    threadDelay $ secs * 1000000
+    t <- probeSeconds pe
+    p <- readTVarIO probePhase
+    [cons', msgs', rcvds', sents', ups'] <- mapM readTVarIO [cons, msgs, rcvds, sents, ups]
+    tids <- listThreads
+    statuses <- M.fromListWith (+) . map ((,1 :: Int) . show) <$> mapM threadStatus tids
+    rts <- rtsProbe
+    agent <- readTVarIO probeAgent >>= mapM agentProbe
+    LB.appendFile (probeDir </> "probe.jsonl") . (<> "\n") . J.encode $
+      J.object
+        [ "t" .= t,
+          "phase" .= p,
+          "counters" .= J.object ["cons" .= cons', "msgs" .= msgs', "rcvds" .= rcvds', "sents" .= sents', "ups" .= ups'],
+          "threads" .= length tids,
+          "statuses" .= statuses,
+          "rts" .= rts,
+          "agent" .= agent
+        ]
+
+fullCensus :: ProbeEnv -> String -> AgentClient -> Maybe FilePath -> IO ()
+fullCensus pe@ProbeEnv {probeDir} state c heapFile = do
+  t0 <- probeSeconds pe
+  threads <- threadCensus
+  agent <- agentProbe c
+  db <- dbProbe c
+  heap <- mapM heapCensusIPE heapFile
+  t1 <- probeSeconds pe
+  LB.appendFile (probeDir </> "states.jsonl") . (<> "\n") . J.encode $
+    J.object ["state" .= state, "t" .= t0, "census_seconds" .= (t1 - t0), "threads" .= threads, "agent" .= agent, "db" .= db, "heap" .= heap]
+  putStrLn $ "full census " <> state <> " in " <> show (t1 - t0) <> " s"
+
+midCensuses :: ProbeEnv -> AgentClient -> [Int] -> IO ()
+midCensuses pe@ProbeEnv {probeDir} c offsets = do
+  myThreadId >>= (`labelThread` "probe mid census")
+  start <- probeSeconds pe
+  forM_ offsets $ \s -> do
+    now <- probeSeconds pe
+    threadDelay . max 0 $ round ((start + fromIntegral s - now) * 1000000)
+    t <- probeSeconds pe
+    threads <- threadCensus
+    agent <- agentProbe c
+    LB.appendFile (probeDir </> "states.jsonl") . (<> "\n") . J.encode $
+      J.object ["state" .= ("S3 +" <> show s <> " s"), "t" .= t, "threads" .= threads, "agent" .= agent]
+    putStrLn $ "mid census S3 +" <> show s <> " s"

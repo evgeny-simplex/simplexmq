@@ -1,0 +1,108 @@
+name: gsend-probe
+
+on:
+  push:
+    branches:
+      - ep/gsend-*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gsend-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: n5000-xn
+            n: 5000
+            rts: -N1 -A4m -kc4k -xn -T
+            heap: ""
+          - name: n5000-copy
+            n: 5000
+            rts: -N1 -A4m -kc4k -T -hi --no-automatic-heap-samples
+            heap: simplexmq-test.hp
+          - name: n1000-xn
+            n: 1000
+            rts: -N1 -A4m -kc4k -xn -T
+            heap: ""
+          - name: n1000-copy
+            n: 1000
+            rts: -N1 -A4m -kc4k -T -hi --no-automatic-heap-samples
+            heap: simplexmq-test.hp
+          - name: n250-xn
+            n: 250
+            rts: -N1 -A4m -kc4k -xn -T
+            heap: ""
+          - name: n250-copy
+            n: 250
+            rts: -N1 -A4m -kc4k -T -hi --no-automatic-heap-samples
+            heap: simplexmq-test.hp
+    name: ${{ matrix.name }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Haskell
+        uses: simplex-chat/setup-haskell-action@v2
+        with:
+          ghc-version: 9.14.2
+          cabal-version: 3.16.1.0
+
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libffi-dev libgmp-dev libnuma-dev libssl-dev zlib1g-dev libpq-dev libsqlite3-dev jq
+
+      - name: Restore cabal store
+        uses: actions/cache@v4
+        with:
+          path: ~/.cabal/store
+          key: shortbs-store-${{ hashFiles('cabal.project', 'simplexmq.cabal') }}
+          restore-keys: shortbs-store-
+
+      - name: Build tests at -O1 with info tables
+        run: |
+          cabal update
+          opts="-O1 -finfo-table-map -fdistinct-constructor-tables"
+          cabal build --enable-tests --jobs=$(nproc) --ghc-options="$opts" simplexmq-test
+          cp "$(cabal list-bin --enable-tests --ghc-options="$opts" simplexmq-test | tail -n 1)" "$RUNNER_TEMP/simplexmq-test"
+          ls -la "$RUNNER_TEMP/simplexmq-test"
+
+      - name: Probe
+        env:
+          PINNED_ORDER: send-first
+          PINNED_N: ${{ matrix.n }}
+          PINNED_GROUP: ${{ matrix.n }}
+          PINNED_IDLE: 600
+          PINNED_SAMPLE: 10
+          PINNED_STOP: S5
+          PINNED_HEAP_FILE: ${{ matrix.heap }}
+        run: |
+          mkdir -p tests/tmp results
+          rm -rf tests/tmp/90*
+          if [ -n "$PINNED_HEAP_FILE" ]; then export PINNED_HEAP="$PINNED_HEAP_FILE"; fi
+          label="$(git log -1 --format=%s | cut -c 1-60) | ${{ matrix.name }}"
+          start=$SECONDS
+          PINNED_ROLE=measured PINNED_OUT=results/census.jsonl PINNED_LABEL="$label" PINNED_PORT_BASE=16000 \
+            timeout 19000 "$RUNNER_TEMP/simplexmq-test" +RTS ${{ matrix.rts }} -RTS || echo "::error::run failed: $?"
+          echo "took $((SECONDS - start)) s"
+          ls -la results . | head -50
+          jq -c '{state: .census.state, blocks: .census.rts.small_blocks, live: .census.rts.live_bytes, large: .census.rts.large_objects_bytes, mem: .census.rts.mem_in_use_bytes}' results/census.jsonl || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gsend-probe-${{ matrix.name }}-${{ github.sha }}
+          path: results
+          retention-days: 14
+          if-no-files-found: warn
