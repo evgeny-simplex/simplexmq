@@ -2238,8 +2238,9 @@ resumeAllCommands c = do
   lift $ mapM_ (uncurry $ resumeSrvCmds c) connSrvs
 
 getAsyncCmdWorker :: Bool -> AgentClient -> ConnId -> Maybe SMPServer -> AM' Worker
-getAsyncCmdWorker hasWork c connId server =
-  getAgentWorker "async_cmd" hasWork c (connId, server) (asyncCmdWorkers c) (runCommandProcessing c connId server)
+getAsyncCmdWorker hasWork c connId server_ = do
+  server' <- liftIO $ mapM internServer server_
+  getAgentWorker "async_cmd" hasWork c (connId, server') (asyncCmdWorkers c) (runCommandProcessing c connId server')
 
 data CommandCompletion = CCMoved | CCCompleted | CCDeleted
 
@@ -2613,8 +2614,10 @@ securingSndQueue SndQueue {status, dbReplaceQueueId} = status == New && isJust d
 {-# INLINE securingSndQueue #-}
 
 getDeliveryWorker :: Bool -> AgentClient -> SndQueue -> AM' (Worker, TMVar ())
-getDeliveryWorker hasWork c sq =
-  getAgentWorker' fst mkLock "msg_delivery" hasWork c (qAddress sq) (smpDeliveryWorkers c) (runSmpQueueMsgDelivery c sq)
+getDeliveryWorker hasWork c sq@SndQueue {server} = do
+  server' <- liftIO $ internServer server
+  let sq' = (sq :: SndQueue) {server = server'}
+  getAgentWorker' fst mkLock "msg_delivery" hasWork c (qAddress sq') (smpDeliveryWorkers c) (runSmpQueueMsgDelivery c sq')
   where
     mkLock w = do
       retryLock <- newEmptyTMVar

@@ -29,6 +29,7 @@ module Simplex.Messaging.Agent.Client
     CQRData (..),
     newAgentClient,
     withConnLock,
+    internServer,
     withConnLocks,
     withInvLock,
     withLockMap,
@@ -223,8 +224,10 @@ import Data.Int (Int64)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..), (<|))
 import qualified Data.List.NonEmpty as L
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
+import System.IO.Unsafe (unsafePerformIO)
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Set (Set)
 import qualified Data.Set as S
@@ -1089,6 +1092,15 @@ closeClient_ c v = do
 closeXFTPServerClient :: AgentClient -> UserId -> XFTPServer -> FileDigest -> IO ()
 closeXFTPServerClient c userId server (FileDigest chunkDigest) =
   mkTransportSession c userId server chunkDigest >>= closeClient c xftpClients
+
+internedServers :: IORef (Map SMPServer SMPServer)
+internedServers = unsafePerformIO $ newIORef M.empty
+{-# NOINLINE internedServers #-}
+
+internServer :: SMPServer -> IO SMPServer
+internServer srv = atomicModifyIORef' internedServers $ \m -> case M.lookup srv m of
+  Just s -> (m, s)
+  Nothing -> (M.insert srv srv m, srv)
 
 withConnLock :: AgentClient -> ConnId -> Text -> AM a -> AM a
 withConnLock c connId name = ExceptT . withConnLock' c connId name . runExceptT
