@@ -224,6 +224,7 @@ runMeasured = do
   out <- fromMaybe "pinned-census.jsonl" <$> lookupEnv "PINNED_OUT"
   label <- fromMaybe "baseline" <$> lookupEnv "PINNED_LABEL"
   order <- fromMaybe "receive-first" <$> lookupEnv "PINNED_ORDER"
+  groupSize <- maybe 250 read <$> lookupEnv "PINNED_GROUP"
   server <- spawnRole "server"
   peer <- spawnRole "peer"
   cs@Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} <- newCounters
@@ -251,16 +252,20 @@ runMeasured = do
         pure ct
       sendFirst c expected = do
         (keys, rowBytes) <- memberConnIds c
-        putStrLn $ "member rows: " <> show (length keys) <> ", pinned bytes per row " <> show rowBytes
-        s0 <- readTVarIO sents
-        sendBatch c keys "measured message"
-        waitCount "measured SENT" sents (s0 + n)
+        putStrLn $ "member rows: " <> show (length keys) <> ", pinned bytes per row " <> show rowBytes <> ", groups of " <> show groupSize
+        forM_ (chunks keys) $ \group -> do
+          s0 <- readTVarIO sents
+          sendBatch c group "measured message"
+          waitCount "measured SENT" sents (s0 + length group)
         _ <- peerCmd peer ("wait-msg " <> B.pack (show expected))
         waitCount "measured RCVD" rcvds expected
         threadDelay 2000000
+      chunks xs = case splitAt groupSize xs of
+        ([], _) -> []
+        (g, rest) -> g : chunks rest
       suspendDuringSends state c expected = do
         atomically $ writeTVar forkAcks True >> writeTVar sentsAtSuspended Nothing
-        (keys, _) <- memberConnIds c
+        keys <- take groupSize . fst <$> memberConnIds c
         s0 <- readTVarIO sents
         t0 <- getCurrentTime
         sendBatch c keys "measured message"
@@ -271,19 +276,21 @@ runMeasured = do
         threadDelay 10000000
         beforeForeground <- readTVarIO sents
         A.foregroundAgent c
-        waitCount "measured SENT after foreground" sents (s0 + n)
+        let k = length keys
+        waitCount "measured SENT after foreground" sents (s0 + k)
         t3 <- getCurrentTime
         let secs a b = realToFrac (diffUTCTime b a) :: Double
             result =
               J.object
                 [ "variant" .= label,
                   "n" .= n,
+                  "group" .= k,
                   "state" .= state,
                   "enqueue_seconds" .= secs t0 t1,
                   "suspended_after_seconds" .= (secs t1 t2 <$ atSuspended),
                   "sent_before_suspended" .= (subtract s0 <$> atSuspended),
                   "sent_after_suspended_before_foreground" .= ((beforeForeground -) <$> atSuspended),
-                  "sent_after_foreground" .= (s0 + n - beforeForeground),
+                  "sent_after_foreground" .= (s0 + k - beforeForeground),
                   "all_sent_seconds" .= secs t1 t3
                 ]
         LB.appendFile (takeDirectory out </> "suspend.jsonl") $ J.encode result <> "\n"
@@ -335,10 +342,10 @@ runMeasured = do
         census "S3 sent first" c1
         receive n
         census "S4 received after the send" c1
-        suspendDuringSends "S5 suspended during sends" c1 (2 * n)
+        suspendDuringSends "S5 suspended during sends" c1 (n + groupSize)
         (c2, _) <- restart c1 t1
         census "S6 restarted and subscribed" c2
-        suspendDuringSends "S7 suspended during the first sends after a restart" c2 (3 * n)
+        suspendDuringSends "S7 suspended during the first sends after a restart" c2 (n + 2 * groupSize)
         pure c2
       else do
         receive n
