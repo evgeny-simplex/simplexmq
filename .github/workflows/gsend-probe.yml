@@ -25,11 +25,6 @@ jobs:
             rcpt: 1
             rts: -N1 -A4m -kc4k -xn -T
             heap: ""
-          - name: n5000-xn-norcpt
-            n: 5000
-            rcpt: 0
-            rts: -N1 -A4m -kc4k -xn -T
-            heap: ""
     name: ${{ matrix.name }}
     steps:
       - name: Checkout code
@@ -68,7 +63,7 @@ jobs:
           PINNED_ORDER: send-first
           PINNED_N: ${{ matrix.n }}
           PINNED_GROUP: ${{ matrix.n }}
-          PINNED_IDLE: 600
+          PINNED_IDLE: 0
           PINNED_SAMPLE: 10
           PINNED_STOP: S5
           PINNED_RCPT: ${{ matrix.rcpt }}
