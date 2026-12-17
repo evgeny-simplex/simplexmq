@@ -664,7 +664,7 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
             writeTVar (connected c) True
             putTMVar cVar $ Right c'
           evtQ <- newTQueueIO
-          raceAny_ ([send c' th, process c' evtQ, receive c' th] <> [forward q evtQ | Just q <- [msgQ]] <> [monitor c' | smpPingInterval > 0])
+          raceAny_ ([send c' th, process c' evtQ, receive c' th] <> [forward c' q evtQ | Just q <- [msgQ]] <> [monitor c' | smpPingInterval > 0])
             `E.finally` (failPendingRequests c >> disconnected c')
 
     failPendingRequests :: PClient v err msg -> IO ()
@@ -708,17 +708,16 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
         recoverWindow = 15 * 60 -- seconds
         maxCnt = smpPingCount networkConfig
 
-    process :: ProtocolClient v err msg -> TQueue (ServerTransmissionBatch v err msg) -> IO ()
+    process :: ProtocolClient v err msg -> TQueue (NonEmpty (STM (EntityId, ServerTransmission err msg))) -> IO ()
     process c evtQ = forever $ atomically (readTBQueue $ rcvQ $ client_ c) >>= processMsgs c evtQ
 
-    processMsgs :: ProtocolClient v err msg -> TQueue (ServerTransmissionBatch v err msg) -> NonEmpty (Transmission (Either err msg)) -> IO ()
+    processMsgs :: ProtocolClient v err msg -> TQueue (NonEmpty (STM (EntityId, ServerTransmission err msg))) -> NonEmpty (Transmission (Either err msg)) -> IO ()
     processMsgs c evtQ ts = do
       ts' <- catMaybes <$> mapM (processMsg c) (L.toList ts)
-      forM_ msgQ $ \_ ->
-        mapM_ (atomically . (writeTQueue evtQ . serverTransmission c <=< sequence)) (L.nonEmpty ts')
+      forM_ msgQ $ \_ -> mapM_ (atomically . writeTQueue evtQ) (L.nonEmpty ts')
 
-    forward :: TBQueue (ServerTransmissionBatch v err msg) -> TQueue (ServerTransmissionBatch v err msg) -> IO ()
-    forward q evtQ = forever $ atomically (readTQueue evtQ) >>= atomically . writeTBQueue q
+    forward :: ProtocolClient v err msg -> TBQueue (ServerTransmissionBatch v err msg) -> TQueue (NonEmpty (STM (EntityId, ServerTransmission err msg))) -> IO ()
+    forward c q evtQ = forever . atomically $ readTQueue evtQ >>= sequence >>= writeTBQueue q . serverTransmission c
 
     processMsg :: ProtocolClient v err msg -> Transmission (Either err msg) -> IO (Maybe (STM (EntityId, ServerTransmission err msg)))
     processMsg ProtocolClient {client_ = PClient {sentCommands}} (corrId, entId, respOrErr)
