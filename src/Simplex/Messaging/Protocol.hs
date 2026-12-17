@@ -1843,6 +1843,8 @@ class (ProtocolTypeI (ProtoType msg), ProtocolEncoding v err msg, ProtocolEncodi
   protocolError :: msg -> Maybe err
   responseEvent :: msg -> Bool
   responseEvent _ = False
+  responseBeforeEvent :: ProtoCommand msg -> Bool
+  responseBeforeEvent _ = False
 
 type ProtoServer msg = ProtocolServer (ProtoType msg)
 
@@ -1867,6 +1869,11 @@ instance Protocol SMPVersion ErrorType BrokerMsg where
     MSG {} -> True
     _ -> False
   {-# INLINE responseEvent #-}
+  responseBeforeEvent = \case
+    Cmd _ SUB -> True
+    Cmd _ (ACK _) -> True
+    _ -> False
+  {-# INLINE responseBeforeEvent #-}
 
 class ProtocolMsgTag (Tag msg) => ProtocolEncoding v err msg | msg -> err, msg -> v where
   type Tag msg
