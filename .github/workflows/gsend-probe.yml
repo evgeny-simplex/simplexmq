@@ -20,15 +20,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: study5000
-            order: send-first
-            n: 5000
-            group: 5000
-            rcpt: 1
-            tbq: ""
-            wait: 900
-            s3state: S3 sent first
-            s4state: S4 received after the send
           - name: study250
             order: send-first
             n: 5000
@@ -38,36 +29,6 @@ jobs:
             wait: 900
             s3state: S3 sent first
             s4state: S4 received after the send
-          - name: offline-q4096
-            order: offline
-            n: 5000
-            group: 5000
-            rcpt: 0
-            tbq: 4096
-            osend: 1
-            wait: 3600
-            s3state: S2 restarted and subscribed
-            s4state: S4 resubscribed during a send
-          - name: offline-q1024
-            order: offline
-            n: 5000
-            group: 5000
-            rcpt: 0
-            tbq: 1024
-            osend: 1
-            wait: 3600
-            s3state: S2 restarted and subscribed
-            s4state: S4 resubscribed during a send
-          - name: offline-nosend-q4096
-            order: offline
-            n: 5000
-            group: 5000
-            rcpt: 0
-            tbq: 4096
-            osend: 0
-            wait: 3600
-            s3state: S2 restarted and subscribed
-            s4state: S4 resubscribed during a send
     name: ${{ matrix.name }}
     steps:
       - name: Checkout code
