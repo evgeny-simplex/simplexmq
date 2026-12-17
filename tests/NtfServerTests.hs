@@ -22,6 +22,7 @@ import qualified Data.Aeson.Types as JT
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
+import Data.ByteString.Short (ShortByteString)
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
@@ -100,8 +101,8 @@ ntfSyntaxTests (ATransport t) = do
   where
     (>#>) ::
       (HasTestEnv, Encoding smp) =>
-      (Maybe TAuthorizations, ByteString, ByteString, smp) ->
-      (Maybe TAuthorizations, ByteString, ByteString, NtfResponse) ->
+      (Maybe TAuthorizations, ByteString, ShortByteString, smp) ->
+      (Maybe TAuthorizations, ByteString, ShortByteString, NtfResponse) ->
       Expectation
     command >#> response = withAPNSMockServer $ \_ -> ntfServerTest t command `shouldReturn` response
 

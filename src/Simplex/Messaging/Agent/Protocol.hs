@@ -2333,7 +2333,7 @@ commandP binaryP =
       LSET_ -> s (LSET <$> strP <*> optional (A.space *> strP))
       LGET_ -> s (LGET <$> strP)
       JOIN_ -> s (JOIN <$> strP_ <*> (strP_ <|> pure SMP.SMSubscribe) <*> binaryP)
-      LET_ -> s (LET <$> A.takeTill (== ' ') <* A.space <*> binaryP)
+      LET_ -> s (LET . SBS.toShort <$> A.takeTill (== ' ') <* A.space <*> binaryP)
       ACK_ -> s (ACK <$> A.decimal <*> optional (A.space *> binaryP))
       SWCH_ -> pure SWCH
       DEL_ -> pure DEL
@@ -2350,7 +2350,7 @@ serializeCommand = \case
   LSET uld cd_ -> s (LSET_, uld) <> maybe "" (B.cons ' ' . s) cd_
   LGET sl -> s (LGET_, sl)
   JOIN joinReq subMode cInfo -> s (JOIN_, joinReq, subMode, Str $ serializeBinary cInfo)
-  LET confId cInfo -> B.unwords [s LET_, confId, serializeBinary cInfo]
+  LET confId cInfo -> B.unwords [s LET_, SBS.fromShort confId, serializeBinary cInfo]
   ACK mId rcptInfo_ -> s (ACK_, mId) <> maybe "" (B.cons ' ' . serializeBinary) rcptInfo_
   SWCH -> s SWCH_
   DEL -> s DEL_

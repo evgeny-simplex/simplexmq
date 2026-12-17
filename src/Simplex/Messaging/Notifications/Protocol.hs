@@ -391,7 +391,7 @@ instance Encoding SMPQueueNtf where
     pure SMPQueueNtf {smpServer, notifierId}
     where
       requireKeyHash srv
-        | B.null (C.unKeyHash (keyHash srv)) = Left "SMP server without key hash"
+        | SBS.null (C.unKeyHash (keyHash srv)) = Left "SMP server without key hash"
         | otherwise = Right srv
 
 instance StrEncoding SMPQueueNtf where

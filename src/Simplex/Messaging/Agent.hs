@@ -1901,7 +1901,7 @@ toConnResult :: ConnId -> Map ConnId (Either AgentErrorType a) -> AM a
 toConnResult connId rs = case M.lookup connId rs of
   Just (Right r) -> r <$ when (M.size rs > 1) (logError $ T.pack $ "too many results " <> show (M.size rs))
   Just (Left e) -> throwE e
-  _ -> throwE $ INTERNAL $ "no result for connection " <> B.unpack connId
+  _ -> throwE $ INTERNAL $ "no result for connection " <> unpackShort connId
 
 type QCmdResult = (QueueStatus, Either AgentErrorType ())
 
@@ -2174,7 +2174,7 @@ sendMessagesB' c reqs = do
   lift $ sendMessagesB_ c reqs connIds
   where
     addConnId acc@(Right (prevId, s)) (Right (connId, _, _, _))
-      | B.null connId = if B.null prevId then Left $ INTERNAL "sendMessages: empty first connId" else acc
+      | SBS.null connId = if SBS.null prevId then Left $ INTERNAL "sendMessages: empty first connId" else acc
       | connId `S.member` s = Left $ INTERNAL "sendMessages: duplicate connId"
       | otherwise = Right (connId, S.insert connId s)
     addConnId acc _ = acc
@@ -2190,7 +2190,7 @@ sendMessagesB_ c reqs connIds = withConnLocks c connIds "sendMessages" $ do
     getConn_ :: DB.Connection -> TVar (Maybe (Either AgentErrorType SomeConn)) -> MsgReq -> IO (MsgReq, Either AgentErrorType SomeConn)
     getConn_ db prev req@(connId, _, _, _) =
       (req,)
-        <$> if B.null connId
+        <$> if SBS.null connId
           then fromMaybe (Left $ INTERNAL "sendMessagesB_: empty prev connId") <$> readTVarIO prev
           else do
             conn <- first storeError <$> getConn db connId
