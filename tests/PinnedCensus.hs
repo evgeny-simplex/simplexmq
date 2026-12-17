@@ -46,7 +46,7 @@ import Simplex.Messaging.Agent.TSessionSubs (SessSubs (..), TSessionSubs (..))
 import qualified Data.List.NonEmpty as L
 import Simplex.Messaging.Client (ProtocolClient (..), Request (..), ServerTransmission (..), pClientSentCommands)
 import qualified Simplex.Messaging.Crypto as C
-import Simplex.Messaging.Protocol (BrokerMsg (..), Cmd (..), Command (..), CorrId (..), EncRcvMsgBody (..), ProtocolServer (..), RcvMessage (..))
+import Simplex.Messaging.Protocol (BrokerMsg (..), Cmd (..), Command (..), CorrId (..), EncRcvMsgBody (..), MsgId (..), ProtocolServer (..), RcvMessage (..))
 import Simplex.Messaging.Transport (EntityId (..), THandleAuth (..), THandleParams (..), TransportPeer (..))
 import System.CPUTime (getCPUTime)
 import System.Mem (performBlockingMajorGC)
@@ -136,7 +136,7 @@ agentSites c = do
     cmdArrays :: Cmd -> IO [PinnedArray]
     cmdArrays (Cmd _ cmd) = case cmd of
       SEND _ body -> bsArrays body
-      ACK msgId -> bsArrays msgId
+      ACK msgId -> bsArrays (unMsgId msgId)
       _ -> pure []
     stArrays :: ServerTransmission e BrokerMsg -> IO [PinnedArray]
     stArrays = \case
@@ -146,7 +146,7 @@ agentSites c = do
       _ -> pure []
     msgArrays :: BrokerMsg -> IO [PinnedArray]
     msgArrays = \case
-      MSG RcvMessage {msgId, msgBody = EncRcvMsgBody b} -> (<>) <$> bsArrays msgId <*> bsArrays b
+      MSG RcvMessage {msgId, msgBody = EncRcvMsgBody b} -> (<>) <$> bsArrays (unMsgId msgId) <*> bsArrays b
       _ -> pure []
 
 statNames :: [J.Key]

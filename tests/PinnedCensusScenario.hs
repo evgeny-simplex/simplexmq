@@ -455,10 +455,13 @@ fullCensus pe@ProbeEnv {probeDir} state c heapFile = do
   threads <- threadCensus
   agent <- agentProbe c
   db <- dbProbe c
-  heap <- mapM heapCensusIPE heapFile
   t1 <- probeSeconds pe
   LB.appendFile (probeDir </> "states.jsonl") . (<> "\n") . J.encode $
-    J.object ["state" .= state, "t" .= t0, "census_seconds" .= (t1 - t0), "threads" .= threads, "agent" .= agent, "db" .= db, "heap" .= heap]
+    J.object ["state" .= state, "t" .= t0, "census_seconds" .= (t1 - t0), "threads" .= threads, "agent" .= agent, "db" .= db]
+  forM_ heapFile $ \f -> do
+    heap <- heapCensusIPE f
+    t2 <- probeSeconds pe
+    LB.appendFile (probeDir </> "heap.jsonl") . (<> "\n") . J.encode $ J.object ["state" .= state, "t" .= t2, "heap" .= heap]
   putStrLn $ "full census " <> state <> " in " <> show (t1 - t0) <> " s"
 
 midCensuses :: ProbeEnv -> AgentClient -> [Int] -> IO ()
