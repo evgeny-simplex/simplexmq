@@ -238,6 +238,7 @@ runMeasured = do
   sampleSeconds <- maybe 10 read <$> lookupEnv "PINNED_SAMPLE"
   heapFile <- lookupEnv "PINNED_HEAP"
   stopAfter <- fromMaybe "S5" <$> lookupEnv "PINNED_STOP"
+  tbq <- maybe 1024 read . mfilter (not . null) <$> lookupEnv "PINNED_TBQ"
   rcpt <- withReceipts
   server <- spawnRole "server"
   peer <- spawnRole "peer"
@@ -251,7 +252,7 @@ runMeasured = do
   _ <- forkIO $ runSampler pe sampleSeconds
   let dbA = testPath "agent-a.db"
       startAgent = do
-        c <- getSMPAgentClient' 1 scenarioCfg scenarioServers dbA
+        c <- getSMPAgentClient' 1 scenarioCfg {tbqSize = tbq} scenarioServers dbA
         atomically $ writeTVar agentV (Just c)
         t <- forkIO $ processEvents "measured" c cs
         pure (c, t)

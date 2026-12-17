@@ -102,6 +102,7 @@ jobs:
           PINNED_SAMPLE: 10
           PINNED_STOP: S5
           PINNED_RCPT: ${{ matrix.rcpt }}
+          PINNED_TBQ: ${{ matrix.tbq }}
           PINNED_HEAP_FILE: ${{ matrix.heap }}
         run: |
           mkdir -p tests/tmp results
