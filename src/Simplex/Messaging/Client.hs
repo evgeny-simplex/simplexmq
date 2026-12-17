@@ -734,7 +734,10 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
           TM.lookupIO corrId sentCommands >>= \case
             Nothing -> sendMsg $ STUnexpectedError unexpected
             Just Request {entityId, command, pending, responseVar}
-              | Just _ <- msgQ, Right r <- resp, responseEvent r -> pure $ Just $ (entId,) <$> ifM passResponse (pure $ STEvent resp) (pure lateResp)
+              | Just _ <- msgQ, Right r <- resp, responseEvent r ->
+                  if bufferEvents && responseBeforeEvent command
+                    then ifM (atomically passResponse) (sendMsg $ STEvent resp) (sendMsg lateResp)
+                    else pure $ Just $ (entId,) <$> ifM passResponse (pure $ STEvent resp) (pure lateResp)
               | otherwise -> ifM (atomically passResponse) (pure Nothing) (sendMsg lateResp)
               where
                 resp = if entityId == entId then clientResp else Left unexpected
