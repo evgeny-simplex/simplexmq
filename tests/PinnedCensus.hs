@@ -233,7 +233,7 @@ pinnedCensus :: String -> IO [Site] -> IO J.Value
 pinnedCensus label getSites = do
   record <- (/= Just "0") <$> lookupEnv "PINNED_RECORD"
   sites <- if record then getSites else pure []
-  (rss, stats, blocks) <- censusAfterMajorGC (if record then 300000 else 0) 5
+  (rss, stats, blocks) <- censusAfterMajorGC (if record then 600000 else 0) 5
   threads <- length <$> listThreads
   created <- fromThreadId <$> forkIO (pure ())
   cpu <- getCPUTime
