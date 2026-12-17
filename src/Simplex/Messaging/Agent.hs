@@ -2253,7 +2253,7 @@ runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
     atomically $ beginAgentOperation c AOSndNetwork
     withWork c doWork (\db -> getPendingServerCommand db connId server_) $ runProcessCmd ri
   where
-    runProcessCmd ri cmd = do
+    runProcessCmd ri cmd = diagItem diagCmdItems $ do
       pending <- newTVarIO []
       processCmd ri cmd pending
       mapM_ (atomically . writeTBQueue subQ) . reverse =<< readTVarIO pending
@@ -2634,13 +2634,16 @@ runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server,
     liftIO $ throwWhenNoDelivery c sq
     atomically $ beginAgentOperation c AOSndNetwork
     withWork c doWork (\db -> getPendingQueueMsg db connId sq) $
-      \(rq_, PendingMsgData {msgId, msgType, msgBody, pqEncryption, msgFlags, msgRetryState, internalTs, internalSndId, prevMsgHash, pendingMsgPrepData_}) -> do
+      \(rq_, PendingMsgData {msgId, msgType, msgBody, pqEncryption, msgFlags, msgRetryState, internalTs, internalSndId, prevMsgHash, pendingMsgPrepData_}) -> diagItem diagDeliveryItems $ do
         atomically $ endAgentOperation c AOMsgDelivery -- this operation begins in submitPendingMsg
         let mId = unId msgId
             ri' = maybe id updateRetryInterval2 msgRetryState ri
+        retrying <- newTVarIO False
         withRetryLock2 ri' qLock $ \riState loop -> do
+          atomically $ whenM (swapTVar retrying False) $ diagCount diagRetrying (-1)
           liftIO $ waitWhileSuspended c
           liftIO $ waitForUserNetwork c
+          atomically $ diagCount diagSending 1
           resp <- tryAllErrors $ case msgType of
             AM_CONN_INFO -> sendConfirmation c NRMBackground sq msgBody
             AM_CONN_INFO_REPLY -> sendConfirmation c NRMBackground sq msgBody
@@ -2655,6 +2658,9 @@ runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server,
                 let agentVersion = maxVersion smpAgentVRange
                     msgBody' = smpEncode $ AgentMsgEnvelope {agentVersion, encAgentMessage}
                 sendAgentMessage c sq msgFlags msgBody'
+          atomically $ do
+            diagCount diagSending (-1)
+            forM_ (either (Just . take 120 . show) (const Nothing) resp) $ \e -> modifyTVar' (diagErrors deliveryDiag) (M.insertWith (+) e 1)
           case resp of
             Left e -> do
               let err = if msgType == AM_A_MSG_ then MERR mId e else ERR e
@@ -2716,6 +2722,7 @@ runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server,
               where
                 retrySndMsg riMode = do
                   withStore' c $ \db -> updatePendingMsgRIState db connId msgId riState
+                  atomically $ writeTVar retrying True >> diagCount diagRetrying 1
                   retrySndOp c $ loop riMode
             Right proxySrv_ -> do
               case msgType of
@@ -2833,8 +2840,17 @@ retrySndOp c loop = do
   -- end... is in a separate atomically because if begin... blocks, SUSPENDED won't be sent
   atomically $ endAgentOperation c AOSndNetwork
   liftIO $ throwWhenInactive c
+  atomically $ diagCount diagRetryBlocked 1
   atomically $ beginAgentOperation c AOSndNetwork
+  atomically $ diagCount diagRetryBlocked (-1)
   loop
+
+diagItem :: (DeliveryDiag -> TVar Int) -> AM a -> AM a
+diagItem f action = do
+  atomically $ diagCount f 1
+  r <- tryAllErrors action
+  atomically $ diagCount f (-1)
+  either throwE pure r
 
 -- | Like 'withConnLock', but writes the returned 'ATransmission' to 'subQ'
 -- after releasing the lock, preventing deadlock with agentSubscriber.

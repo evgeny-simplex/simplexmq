@@ -128,6 +128,9 @@ module Simplex.Messaging.Agent.Client
     SubInfo (..),
     AgentOperation (..),
     AgentOpState (..),
+    DeliveryDiag (..),
+    deliveryDiag,
+    diagCount,
     AgentState (..),
     AgentLocks (..),
     getAgentWorker,
@@ -320,6 +323,7 @@ import Simplex.Messaging.Transport.Client (TransportHost (..))
 import Simplex.Messaging.Transport.Credentials
 import Simplex.Messaging.Util
 import Simplex.Messaging.Version
+import System.IO.Unsafe (unsafePerformIO)
 import System.Mem.Weak (Weak, deRefWeak)
 import System.Random (randomR)
 import UnliftIO (mapConcurrently, timeout)
@@ -489,6 +493,22 @@ agentOperations :: [AgentClient -> TVar AgentOpState]
 agentOperations = [ntfNetworkOp, rcvNetworkOp, sndFilesOp, msgDeliveryOp, sndNetworkOp, databaseOp]
 
 data AgentOpState = AgentOpState {opSuspended :: !Bool, opsInProgress :: !Int}
+
+data DeliveryDiag = DeliveryDiag
+  { diagDeliveryItems :: TVar Int,
+    diagSending :: TVar Int,
+    diagRetrying :: TVar Int,
+    diagRetryBlocked :: TVar Int,
+    diagCmdItems :: TVar Int,
+    diagErrors :: TVar (Map String Int)
+  }
+
+deliveryDiag :: DeliveryDiag
+deliveryDiag = unsafePerformIO $ DeliveryDiag <$> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO M.empty
+{-# NOINLINE deliveryDiag #-}
+
+diagCount :: (DeliveryDiag -> TVar Int) -> Int -> STM ()
+diagCount f d = modifyTVar' (f deliveryDiag) (+ d)
 
 data AgentState = ASForeground | ASSuspending | ASSuspended
   deriving (Eq, Show)
