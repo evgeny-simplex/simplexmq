@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [c-base, c-a, c-b, c-ab, d-base, d-b]
+        variant: [c-base, c-r2]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -68,41 +68,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - run: agent-receive-first-base-then-b
+          - run: agent-receive-first-base-then-r2
             role: measured
             env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
             rts: -N1 -A4m -kc4k -xn -T
-            variants: c-base c-b
-          - run: agent-receive-first-b-then-base
+            variants: c-base c-r2
+          - run: agent-receive-first-r2-then-base
             role: measured
             env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
             rts: -N1 -A4m -kc4k -xn -T
-            variants: c-b c-base
-          - run: agent-receive-first-a-then-ab
+            variants: c-r2 c-base
+          - run: agent-send-first-base-then-r2
             role: measured
-            env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
+            env: PINNED_ORDER=send-first PINNED_N=5000 PINNED_RECORD=0
             rts: -N1 -A4m -kc4k -xn -T
-            variants: c-a c-ab
+            variants: c-base c-r2
           - run: server-postgres
             role: srv-measured
             env: PINNED_STORE=postgres PINNED_N=100000 PINNED_RECORD=0
             rts: -N -A16m -F1.2 -T
-            variants: c-base c-a
+            variants: c-base c-r2
           - run: server-memory
             role: srv-measured
             env: PINNED_STORE=memory PINNED_N=100000 PINNED_RECORD=0
             rts: -N -A16m -F1.2 -T
-            variants: c-base c-a
-          - run: agent-send-first-diag-base
-            role: measured
-            env: PINNED_ORDER=send-first PINNED_N=5000
-            rts: -N1 -A4m -kc4k -xn -T
-            variants: d-base
-          - run: agent-send-first-diag-b
-            role: measured
-            env: PINNED_ORDER=send-first PINNED_N=5000
-            rts: -N1 -A4m -kc4k -xn -T
-            variants: d-b
+            variants: c-base c-r2
     services:
       postgres:
         image: postgres:15
