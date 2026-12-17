@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [c3-base, c3-head]
+        variant: [c3-base, c3-r3, c3-fix1, c3-fix2]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -72,12 +72,17 @@ jobs:
             role: srv-measured
             env: PINNED_STORE=memory PINNED_N=100000 PINNED_RECORD=0
             rts: -N -A16m -F1.2 -T
-            variants: c3-base c3-head
+            variants: c3-base c3-r3 c3-fix1 c3-fix2
           - run: server-memory-record
             role: srv-measured
             env: PINNED_STORE=memory PINNED_N=100000 PINNED_RECORD=1
             rts: -N -A16m -F1.2 -T
-            variants: c3-base c3-head
+            variants: c3-base c3-r3 c3-fix1 c3-fix2
+          - run: agent-send-first-s3
+            role: measured
+            env: PINNED_ORDER=send-first PINNED_N=5000 PINNED_RECORD=0 PINNED_STOP=S3
+            rts: -N1 -A4m -kc4k -xn -T
+            variants: c3-base c3-fix1 c3-fix2
     services:
       postgres:
         image: postgres:15
