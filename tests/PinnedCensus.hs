@@ -25,7 +25,7 @@ import Control.Concurrent.STM
 import Control.Monad
 import Data.Aeson ((.=))
 import qualified Data.Aeson as J
-import Data.Bits (complement, (.&.))
+import Data.Bits (complement, shiftR, (.&.))
 import qualified Data.ByteArray as BA
 import Data.ByteString.Internal (ByteString (..))
 import Data.List (foldl')
@@ -58,6 +58,35 @@ data Site = Site {siteName :: String, siteEntries :: Int, siteArrays :: [PinnedA
 foreign import ccall unsafe "pinned_census_last_gc_major" c_lastGcMajor :: IO Int
 
 foreign import ccall unsafe "pinned_census" c_pinnedCensus :: Ptr Word64 -> Ptr Word64 -> Int -> IO Int
+
+foreign import ccall unsafe "pinned_block_sample" c_blockSample :: Word64 -> Ptr Word64 -> Int -> IO Int
+
+blockSample :: Ptr Word64 -> Word64 -> IO [(Word64, String)]
+blockSample buf start = do
+  n <- c_blockSample start buf 256
+  forM [0 .. n - 1] $ \i -> do
+    bytes <- peekElemOff buf (3 * i)
+    w0 <- peekElemOff buf (3 * i + 1)
+    w1 <- peekElemOff buf (3 * i + 2)
+    pure (bytes, concatMap hexByte (take (fromIntegral (min 16 bytes)) (wordBytes w0 <> wordBytes w1)))
+  where
+    wordBytes w = [fromIntegral (w `shiftR` (8 * k)) .&. 255 :: Word64 | k <- [0 .. 7]]
+    hexByte b = [hexDigit (b `shiftR` 4), hexDigit (b .&. 15)]
+    hexDigit d = "0123456789abcdef" !! fromIntegral d
+
+otherBlocksJSON :: M.Map Word64 BlockInfo -> IO J.Value
+otherBlocksJSON other = do
+  buf <- mallocBytes (8 * 3 * 256)
+  let starts = M.keys other
+      every = max 1 (length starts `div` 30)
+  sizes <- foldM (\m start -> foldl' (\m' (bytes, _) -> M.insertWith (+) bytes (1 :: Int) m') m <$> blockSample buf start) M.empty starts
+  shown <- mapM (fmap (map (\(b, h) -> (b, length h `seq` h))) . blockSample buf) [s | (i, s) <- zip [0 :: Int ..] starts, i `mod` every == 0]
+  free buf
+  pure $
+    J.object
+      [ "array_sizes" .= [J.object ["bytes" .= b, "count" .= c] | (b, c) <- M.toList sizes],
+        "samples" .= [[J.object ["bytes" .= b, "head" .= h] | (b, h) <- s] | s <- take 30 shown]
+      ]
 
 site :: String -> [a] -> (a -> IO [PinnedArray]) -> IO Site
 site name xs f = Site name (length xs) . concat <$> mapM f xs
@@ -118,10 +147,10 @@ agentSites c = do
     [ site "A1 currentSubs" subs $ \RcvQueueSub {connId, server, rcvId = EntityId rId, rcvPrivateKey} ->
         concat <$> sequence [bsArrays connId, serverArrays server, bsArrays rId, privKeyArrays rcvPrivateKey],
       site "A2 subscrConns" conns bsArrays,
-      site "B1 connLocks" locks bsArrays,
+      site "B1 connLocks" locks (const $ pure []),
       site "B2 asyncCmdWorkers" cmdWorkers $ \(cId, srv_) -> (<>) <$> bsArrays cId <*> maybe (pure []) serverArrays srv_,
       site "B3 smpDeliveryWorkers" deliveryWorkers $ \(srv, EntityId sId) -> (<>) <$> serverArrays srv <*> bsArrays sId,
-      site "C1 invLocks" invs bsArrays,
+      site "C1 invLocks" invs (const $ pure []),
       site "C2 getMsgLocks" getMsgs $ \(srv, EntityId rId) -> (<>) <$> serverArrays srv <*> bsArrays rId,
       site "C3 removedSubs" removed $ \((_, srv), EntityId rId) -> (<>) <$> serverArrays srv <*> bsArrays rId,
       site "D1 smpClients" clients $ \((_, srv, sessKey), _) -> (<>) <$> serverArrays srv <*> maybe (pure []) bsArrays sessKey,
@@ -224,6 +253,7 @@ pinnedCensus label sites = do
       unattributed = M.difference blocks siteBlocks
       sumFilled = sum . map blockFilled . M.elems
       sumArrays = sum . map blockArrays . filter ((/= maxBound) . blockArrays) . M.elems
+  others <- otherBlocksJSON unattributed
   pure $
     J.object
       [ "state" .= label,
@@ -234,7 +264,8 @@ pinnedCensus label sites = do
         "filled_per_block" .= histogram [512, 1024, 2048, 3072, 4096] (map blockFilled (M.elems blocks)),
         "sites" .= map (siteJSON blocks siteBlocks) sites,
         "union" .= J.object ["blocks" .= M.size inCensus, "filled" .= sumFilled (M.map fst inCensus), "arrays" .= sumArrays (M.map fst inCensus)],
-        "unattributed" .= J.object ["blocks" .= M.size unattributed, "filled" .= sumFilled unattributed, "arrays" .= sumArrays unattributed]
+        "unattributed" .= J.object ["blocks" .= M.size unattributed, "filled" .= sumFilled unattributed, "arrays" .= sumArrays unattributed],
+        "unattributed_contents" .= others
       ]
 
 siteJSON :: M.Map Word64 BlockInfo -> M.Map Word64 (S.Set String) -> Site -> J.Value

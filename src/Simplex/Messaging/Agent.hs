@@ -177,6 +177,7 @@ import qualified Data.Aeson.TH as JQ
 import Data.Bifunctor (bimap, first)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (fromShort)
 import Data.Composition
 import Data.Either (fromRight, isRight, partitionEithers, rights)
 import Data.Foldable (toList)
@@ -2236,6 +2237,17 @@ resumeAllCommands c = do
   connSrvs <- withStore' c getAllPendingCommandConns `catchAllErrors` (\e -> liftIO (print e) >> throwE e)
   lift $ mapM_ (uncurry $ resumeSrvCmds c) connSrvs
 
+whileNotIdle :: AM Bool -> AM () -> AM ()
+whileNotIdle idle body = loop
+  where
+    loop = idle >>= \case
+      True -> pure ()
+      False -> body >> loop
+
+removeIdleWorker :: Ord k => TM.TMap k a -> (a -> Worker) -> k -> Worker -> STM Bool
+removeIdleWorker ws toW key Worker {workerId = wId, doWork} =
+  ifM (isEmptyTMVar doWork) (True <$ (TM.lookup key ws >>= mapM_ (\a -> when (workerId (toW a) == wId) $ TM.delete key ws))) (pure False)
+
 getAsyncCmdWorker :: Bool -> AgentClient -> ConnId -> Maybe SMPServer -> AM' Worker
 getAsyncCmdWorker hasWork c connId server =
   getAgentWorker "async_cmd" hasWork c (connId, server) (asyncCmdWorkers c) (runCommandProcessing c connId server)
@@ -2243,15 +2255,19 @@ getAsyncCmdWorker hasWork c connId server =
 data CommandCompletion = CCMoved | CCCompleted | CCDeleted
 
 runCommandProcessing :: AgentClient -> ConnId -> Maybe SMPServer -> Worker -> AM ()
-runCommandProcessing c@AgentClient {subQ} connId server_ Worker {doWork} = do
+runCommandProcessing c@AgentClient {subQ} connId server_ w@Worker {doWork} = do
   AgentConfig {messageRetryInterval = RetryInterval2 {riFast}, commandQuotaRetryInterval} <- asks config
   let ri = RetryInterval2 {riSlow = commandQuotaRetryInterval, riFast}
-  forever $ do
-    atomically $ endAgentOperation c AOSndNetwork
-    lift $ waitForWork doWork
-    liftIO $ throwWhenInactive c
-    atomically $ beginAgentOperation c AOSndNetwork
-    withWork c doWork (\db -> getPendingServerCommand db connId server_) $ runProcessCmd ri
+      loop = do
+        atomically $ endAgentOperation c AOSndNetwork
+        idle <- atomically $ removeIdleWorker (asyncCmdWorkers c) id (connId, server_) w
+        unless idle $ do
+          lift $ waitForWork doWork
+          liftIO $ throwWhenInactive c
+          atomically $ beginAgentOperation c AOSndNetwork
+          withWork c doWork (\db -> getPendingServerCommand db connId server_) $ runProcessCmd ri
+          loop
+  loop
   where
     runProcessCmd ri cmd = do
       pending <- newTVarIO []
@@ -2625,10 +2641,9 @@ submitPendingMsg c sq = unless (securingSndQueue sq) $ do
   void $ getDeliveryWorker True c sq
 
 runSmpQueueMsgDelivery :: AgentClient -> SndQueue -> (Worker, TMVar ()) -> AM ()
-runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server, queueMode} (Worker {doWork}, qLock) = do
+runSmpQueueMsgDelivery c@AgentClient {subQ} sq@SndQueue {userId, connId, server, queueMode} (w@Worker {doWork}, qLock) = do
   AgentConfig {messageRetryInterval = ri, messageTimeout, serviceResponseTimeout, helloTimeout, quotaExceededTimeout} <- asks config
-  forever $ do
-    atomically $ endAgentOperation c AOSndNetwork
+  whileNotIdle (atomically $ endAgentOperation c AOSndNetwork >> removeIdleWorker (smpDeliveryWorkers c) fst (qAddress sq) w) $ do
     lift $ waitForWork doWork
     liftIO $ throwWhenInactive c
     liftIO $ throwWhenNoDelivery c sq
@@ -3480,7 +3495,7 @@ debugAgentLocks AgentClient {connLocks = cs, invLocks = is, deleteLock = d} = do
   delLock <- atomically $ tryReadTMVar d
   pure AgentLocks {connLocks, invLocks, delLock}
   where
-    getLocks ls = atomically $ M.mapKeys (safeDecodeUtf8 . strEncode) . M.mapMaybe id <$> (mapM tryReadTMVar =<< readTVar ls)
+    getLocks ls = atomically $ M.mapKeys (safeDecodeUtf8 . strEncode . fromShort) . M.mapMaybe id <$> (mapM tryReadTMVar =<< readTVar ls)
 
 getSMPServer :: AgentClient -> UserId -> AM SMPServerWithAuth
 getSMPServer c userId = getNextSMPServer c userId []
