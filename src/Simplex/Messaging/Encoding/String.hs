@@ -31,6 +31,7 @@ import qualified Data.Aeson.Encoding as JE
 import qualified Data.Aeson.Types as JT
 import Data.Attoparsec.ByteString.Char8 (Parser)
 import qualified Data.Attoparsec.ByteString.Char8 as A
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
@@ -85,8 +86,16 @@ instance StrEncoding ByteString where
   {-# INLINE strP #-}
 
 instance StrEncoding ShortByteString where
-  strEncode = strEncode . SB.fromShort
-  {-# INLINE strEncode #-}
+  strEncode s = fst $ B.unfoldrN (4 * ((n + 2) `div` 3)) (\i -> Just (char i, i + 1)) 0
+    where
+      n = SB.length s
+      char i
+        | p > n - 3 * g = '='
+        | otherwise = B.index "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" $ (w `shiftR` (18 - 6 * p)) .&. 63
+        where
+          (g, p) = i `divMod` 4
+          w = byte 0 `shiftL` 16 .|. byte 1 `shiftL` 8 .|. byte 2
+          byte k = let j = 3 * g + k in if j < n then fromIntegral (SB.index s j) else 0 :: Int
   strDecode s = SB.toShort <$!> strDecode s
   {-# INLINE strDecode #-}
   strP = strP >>= \s -> pure $! SB.toShort s
