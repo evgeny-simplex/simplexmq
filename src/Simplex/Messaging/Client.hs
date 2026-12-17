@@ -501,7 +501,8 @@ data ProtocolClientConfig v = ProtocolClientConfig
     -- | Whether connecting client is a proxy server. See comment in ClientHandshake
     proxyServer :: Bool,
     -- | send SNI to server, False for SMP
-    useSNI :: Bool
+    useSNI :: Bool,
+    bufferEvents :: Bool
   }
 
 -- | Default protocol client configuration.
@@ -517,7 +518,8 @@ defaultClientConfig clientALPN useSNI serverVRange =
       proxiedRelayVRange = serverVRange,
       agreeSecret = False,
       proxyServer = False,
-      useSNI
+      useSNI,
+      bufferEvents = False
     }
 {-# INLINE defaultClientConfig #-}
 
@@ -589,7 +591,7 @@ type SMPTransportSession = TransportSession BrokerMsg
 -- A single queue can be used for multiple 'SMPClient' instances,
 -- as 'SMPServerTransmission' includes server information.
 getProtocolClient :: forall v err msg. Protocol v err msg => TVar ChaChaDRG -> NetworkRequestMode -> TransportSession msg -> ProtocolClientConfig v -> [HostName] -> Maybe (TBQueue (ServerTransmissionBatch v err msg)) -> UTCTime -> (ProtocolClient v err msg -> IO ()) -> IO (Either (ProtocolClientError err) (ProtocolClient v err msg))
-getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qSize, networkConfig, clientALPN, serviceCredentials, serverVRange, proxiedRelayVRange, agreeSecret, proxyServer, useSNI} presetDomains msgQ proxySessTs disconnected = do
+getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qSize, networkConfig, clientALPN, serviceCredentials, serverVRange, proxiedRelayVRange, agreeSecret, proxyServer, useSNI, bufferEvents} presetDomains msgQ proxySessTs disconnected = do
   case chooseTransportHost networkConfig (host srv) of
     Right useHost ->
       (getCurrentTime >>= mkProtocolClient useHost >>= runClient useTransport useHost)
@@ -666,7 +668,8 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
           atomically $ do
             writeTVar (connected c) True
             putTMVar cVar $ Right c'
-          raceAny_ ([send c' th, process c', receive c' th] <> [monitor c' | smpPingInterval > 0])
+          evtQ <- newTQueueIO
+          raceAny_ ([send c' th, process c' evtQ, receive c' th] <> [forward c' q evtQ | Just q <- [msgQ], bufferEvents] <> [monitor c' | smpPingInterval > 0])
             `E.finally` (failPendingRequests c >> disconnected c')
 
     failPendingRequests :: PClient v err msg -> IO ()
@@ -712,14 +715,17 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
         recoverWindow = 15 * 60 -- seconds
         maxCnt = smpPingCount networkConfig
 
-    process :: ProtocolClient v err msg -> IO ()
-    process c = forever $ atomically (readTBQueue $ rcvQ $ client_ c) >>= processMsgs c
+    process :: ProtocolClient v err msg -> TQueue (NonEmpty (STM (EntityId, ServerTransmission err msg))) -> IO ()
+    process c evtQ = forever $ atomically (readTBQueue $ rcvQ $ client_ c) >>= processMsgs c evtQ
 
-    processMsgs :: ProtocolClient v err msg -> NonEmpty (Transmission (Either err msg)) -> IO ()
-    processMsgs c ts = do
+    processMsgs :: ProtocolClient v err msg -> TQueue (NonEmpty (STM (EntityId, ServerTransmission err msg))) -> NonEmpty (Transmission (Either err msg)) -> IO ()
+    processMsgs c evtQ ts = do
       ts' <- catMaybes <$> mapM (processMsg c) (L.toList ts)
       forM_ msgQ $ \q ->
-        mapM_ (atomically . (writeTBQueue q . serverTransmission c <=< sequence)) (L.nonEmpty ts')
+        mapM_ (atomically . (if bufferEvents then writeTQueue evtQ else writeTBQueue q . serverTransmission c <=< sequence)) (L.nonEmpty ts')
+
+    forward :: ProtocolClient v err msg -> TBQueue (ServerTransmissionBatch v err msg) -> TQueue (NonEmpty (STM (EntityId, ServerTransmission err msg))) -> IO ()
+    forward c q evtQ = forever . atomically $ readTQueue evtQ >>= sequence >>= writeTBQueue q . serverTransmission c
 
     processMsg :: ProtocolClient v err msg -> Transmission (Either err msg) -> IO (Maybe (STM (EntityId, ServerTransmission err msg)))
     processMsg ProtocolClient {client_ = PClient {sentCommands}} (corrId, entId, respOrErr)
