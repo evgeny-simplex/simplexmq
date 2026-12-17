@@ -26,6 +26,7 @@ import Data.ByteString.Builder (lazyByteString)
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SBS
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
@@ -226,7 +227,7 @@ data APNSMockResponse = APNSRespOk | APNSRespError Status Text
 
 data APNSMockServer = APNSMockServer
   { action :: Async (),
-    notifications :: TM.TMap ByteString (TBQueue APNSMockRequest),
+    notifications :: TM.TMap ShortByteString (TBQueue APNSMockRequest),
     http2Server :: HTTP2Server
   }
 
@@ -288,7 +289,7 @@ getAPNSMockServer config@HTTP2ServerConfig {qSize} = do
               sendResponse . H.responseBuilder status [] . lazyByteString $ J.encode APNSErrorResponse {reason}
       case J.decodeStrict' bodyHead of
         Just notification -> do
-          Just token <- pure $ B.stripPrefix "/3/device/" =<< H.requestPath request
+          Just token <- pure $ SBS.toShort <$> (B.stripPrefix "/3/device/" =<< H.requestPath request)
           q <- atomically $ TM.lookup token notifications >>= maybe (newTokenQueue token) pure
           atomically $ writeTBQueue q APNSMockRequest {notification}
           sendApnsResponse APNSRespOk

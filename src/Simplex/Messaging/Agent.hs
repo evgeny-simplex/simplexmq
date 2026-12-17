@@ -3889,7 +3889,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
               notifyEnd removed
                 | removed = do
                     forM_ clientServiceId_ $ \serviceId ->
-                      notify_ B.empty $ SERVICE_END srv $ ServiceSub serviceId n idsHash
+                      notify_ "" $ SERVICE_END srv $ ServiceSub serviceId n idsHash
                     logServer "<--" c srv rId "ENDS"
                 | otherwise = logServer "<--" c srv rId "ENDS from disconnected client - ignored"
           -- TODO [certs rcv] Possibly, we need to add some flag to connection that it was deleted

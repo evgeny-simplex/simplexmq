@@ -50,8 +50,10 @@ import AgentTests.FunctionalAPITests (runRight)
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (AsyncCancelled (..), async, cancel, waitCatch)
 import qualified Control.Exception as E
-import Database.PostgreSQL.Simple (Only (..))
+import qualified Data.ByteString.Short as SBS
+import Database.PostgreSQL.Simple (Binary (..), Only (..))
 import qualified Database.PostgreSQL.Simple as DB
+import Database.PostgreSQL.Simple.FromField (FromField)
 import Simplex.Messaging.Agent.Store.Postgres.Common
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfirmation (..))
 import Simplex.Messaging.Server.MsgStore.Postgres
@@ -73,6 +75,7 @@ msgStoreTests = do
     it "tryDelPeekMsg (ACK not from NSE) should reset message counts when queue is empty" $ withMsgStore testPostgresStoreConfig testResetMessageCounts
     it "should expire messages across commit batches" $ withMsgStore testPostgresStoreConfig testExpireMessagesInBatches
     it "should store the dates of several queues in the database" $ withMsgStore testPostgresStoreConfig testUpdateQueuesTimeDB
+    it "should store queue IDs as the bytes of ByteString" $ withMsgStore testPostgresStoreConfig testQueueIdBytesDB
     it "should estimate the notifier count from index statistics" $ withMsgStore testPostgresStoreConfig testEstimatedNotifierCount
     it "should fail database operations after the store is closed" $ withMsgStore testPostgresStoreConfig testClosedStore
     it "should time out database operation" $ withMsgStore testPostgresStoreConfig testDBOperationTimeout
@@ -558,6 +561,17 @@ testUpdateQueuesTimeDB ms = do
     storedDate rId =
       withTransaction (dbStore $ queueStore ms) $ \db ->
         map fromOnly <$> DB.query db "SELECT updated_at FROM msg_queues WHERE recipient_id = ?" (Only rId)
+
+testQueueIdBytesDB :: PostgresMsgStore -> IO ()
+testQueueIdBytesDB ms = do
+  g <- C.newRandom
+  (rId, qr) <- testNewQueueRec g QMMessaging
+  runRight_ $ void $ ExceptT $ addQueue ms rId qr
+  let rIdBytes = Binary $ SBS.fromShort $ unEntityId rId
+      storedId :: FromField a => IO [Only a]
+      storedId = withTransaction (dbStore $ queueStore ms) $ \db -> DB.query db "SELECT recipient_id FROM msg_queues WHERE recipient_id = ?" (Only rIdBytes)
+  storedId `shouldReturn` [Only rIdBytes]
+  storedId `shouldReturn` [Only rId]
 
 testClosedStore :: PostgresMsgStore -> IO ()
 testClosedStore ms = do
