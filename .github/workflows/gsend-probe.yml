@@ -20,24 +20,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: study5000
-            order: send-first
-            n: 5000
-            group: 5000
-            rcpt: 1
-            tbq: ""
-            wait: 900
-            s3state: S3 sent first
-            s4state: S4 received after the send
-          - name: study250
-            order: send-first
-            n: 5000
-            group: 250
-            rcpt: 1
-            tbq: ""
-            wait: 900
-            s3state: S3 sent first
-            s4state: S4 received after the send
           - name: offline-q4096
             order: offline
             n: 5000
