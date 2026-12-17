@@ -14,7 +14,7 @@ module PinnedCensusScenario (pinnedCensusRole) where
 
 import AgentTests.FunctionalAPITests (getSMPAgentClient')
 import Control.Concurrent (MVar, forkIO, killThread, newMVar, threadDelay, withMVar)
-import Control.Concurrent.Async (forConcurrently_)
+import Control.Concurrent.Async (forConcurrently_, mapConcurrently)
 import Control.Concurrent.STM
 import Control.Exception (evaluate)
 import Control.Monad
@@ -63,6 +63,7 @@ data Counters = Counters
     rcvds :: TVar Int,
     sents :: TVar Int,
     ups :: TVar Int,
+    downs :: TVar Int,
     sentsAtSuspended :: TVar (Maybe Int),
     forkAcks :: TVar Bool
   }
@@ -90,14 +91,15 @@ scenarioServers :: HasTestEnv => InitialAgentServers
 scenarioServers = initAgentServers {netCfg = defaultNetworkConfig}
 
 newCounters :: IO Counters
-newCounters = Counters <$> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO Nothing <*> newTVarIO False
+newCounters = Counters <$> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO 0 <*> newTVarIO Nothing <*> newTVarIO False
 
 incr :: TVar Int -> IO ()
 incr v = atomically $ modifyTVar' v (+ 1)
 
 waitCount :: String -> TVar Int -> Int -> IO ()
-waitCount what v n =
-  timeout 900000000 (atomically $ readTVar v >>= \x -> unless (x >= n) retry) >>= \case
+waitCount what v n = do
+  secs <- maybe 900 read . mfilter (not . null) <$> lookupEnv "PINNED_WAIT"
+  timeout (secs * 1000000) (atomically $ readTVar v >>= \x -> unless (x >= n) retry) >>= \case
     Just () -> pure ()
     Nothing -> readTVarIO v >>= \x -> hPutStrLn stderr ("timeout: " <> what <> " " <> show x <> " of " <> show n)
 
@@ -109,7 +111,7 @@ withReceipts :: IO Bool
 withReceipts = (/= Just "0") <$> lookupEnv "PINNED_RCPT"
 
 processEvents :: String -> AgentClient -> Counters -> IO ()
-processEvents name c Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} = do
+processEvents name c Counters {cons, msgs, rcvds, sents, ups, downs, sentsAtSuspended, forkAcks} = do
   myThreadId >>= (`labelThread` ("scenario events " <> name))
   rcpt <- withReceipts
   forever $
@@ -123,6 +125,10 @@ processEvents name c Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, 
         ERR e -> hPutStrLn stderr (name <> " ERR " <> show e)
         _ -> pure ()
       (_, _, AEvt SAENone (UP _ conns)) -> atomically $ modifyTVar' ups (+ length conns)
+      (_, _, AEvt SAENone (DOWN _ conns)) -> do
+        atomically $ modifyTVar' downs (+ length conns)
+        now <- getCurrentTime
+        putStrLn $ name <> " DOWN at " <> show now <> ": " <> show (length conns) <> " connections"
       (_, _, AEvt SAENone SUSPENDED) -> atomically $ readTVar sents >>= writeTVar sentsAtSuspended . Just
       _ -> pure ()
   where
@@ -239,11 +245,15 @@ runMeasured = do
   heapFile <- lookupEnv "PINNED_HEAP"
   stopAfter <- fromMaybe "S5" <$> lookupEnv "PINNED_STOP"
   tbq <- maybe 1024 read . mfilter (not . null) <$> lookupEnv "PINNED_TBQ"
+  pending <- maybe 2 read . mfilter (not . null) <$> lookupEnv "PINNED_PENDING"
+  sendDelay <- maybe 10 read . mfilter (not . null) <$> lookupEnv "PINNED_SEND_DELAY"
+  offlineSend <- (/= Just "0") <$> lookupEnv "PINNED_OFFLINE_SEND"
   rcpt <- withReceipts
   server <- spawnRole "server"
   peer <- spawnRole "peer"
   cs@Counters {cons, msgs, rcvds, sents, ups, sentsAtSuspended, forkAcks} <- newCounters
   started <- getCurrentTime
+  putStrLn $ "started at " <> show started
   phaseV <- newTVarIO "S0"
   agentV <- newTVarIO Nothing
   let probeDir = takeDirectory out
@@ -349,6 +359,54 @@ runMeasured = do
         putStrLn $ "measured sent: " <> show k
         _ <- peerCmd peer ("wait-msg " <> B.pack (show expected))
         threadDelay 2000000
+      offline c t = do
+        phase "S3 offline"
+        killThread t
+        A.disposeAgentClient c
+        performMajorGC
+        forM_ [1 .. pending :: Int] $ \i -> peerCmd peer "send" >>= \r -> putStrLn ("peer sent " <> show i <> ": " <> r)
+        phase "S4 resubscribe and send"
+        [m0, s0, u0] <- mapM readTVarIO [msgs, sents, ups]
+        (c', _) <- startAgent
+        tStart <- getCurrentTime
+        _ <- forkIO $ runExceptT (A.subscribeAllConnections c' False Nothing) >>= either (hPutStrLn stderr . ("subscribe: " <>) . show) pure
+        threadDelay $ sendDelay * 1000000
+        keys <- if offlineSend then fst <$> memberConnIds c' else pure []
+        tCall <- getCurrentTime
+        unless (null keys) $ sendBatch c' keys "measured message"
+        tReturn <- getCurrentTime
+        putStrLn $ "sendMessages during resubscription: " <> show (length keys) <> " connections, " <> show (diffUTCTime tReturn tCall)
+        let secs a b = realToFrac (diffUTCTime b a) :: Double
+            after t' w = w >> secs t' <$> getCurrentTime
+        [sentAt, upAt, msgAt, peerAt] <-
+          mapConcurrently
+            id
+            [ after tCall $ waitCount "measured SENT" sents (s0 + length keys),
+              after tStart $ waitCount "UP" ups (u0 + n),
+              after tStart $ waitCount "measured MSG" msgs (m0 + pending * n),
+              after tCall . void $ peerCmd peer ("wait-msg " <> B.pack (show $ length keys))
+            ]
+        [m1, s1, u1] <- mapM readTVarIO [msgs, sents, ups]
+        let result =
+              J.object
+                [ "variant" .= label,
+                  "n" .= n,
+                  "pending" .= pending,
+                  "send_delay" .= sendDelay,
+                  "call_seconds" .= secs tCall tReturn,
+                  "all_sent_after_call" .= sentAt,
+                  "all_up_after_start" .= upAt,
+                  "all_received_after_start" .= msgAt,
+                  "peer_received_after_call" .= peerAt,
+                  "received" .= (m1 - m0),
+                  "sent" .= (s1 - s0),
+                  "up" .= (u1 - u0)
+                ]
+        LB.appendFile (takeDirectory out </> "offline.jsonl") $ J.encode result <> "\n"
+        LB.putStrLn $ "offline " <> J.encode result
+        threadDelay 2000000
+        census "S4 resubscribed during a send" c'
+        pure c'
   (c0, t0) <- startAgent
   census "S0 started" c0
   cids <- newTVarIO []
@@ -373,7 +431,9 @@ runMeasured = do
   threadDelay 2000000
   census "S2 restarted and subscribed" c1
   cLast <-
-    if order == "send-first"
+    if order == "offline"
+      then offline c1 t1
+      else if order == "send-first"
       then do
         sendFirst c1 n
         census "S3 sent first" c1
@@ -428,13 +488,13 @@ probeSeconds :: ProbeEnv -> IO Double
 probeSeconds ProbeEnv {probeStarted} = realToFrac . (`diffUTCTime` probeStarted) <$> getCurrentTime
 
 runSampler :: ProbeEnv -> Int -> IO ()
-runSampler pe@ProbeEnv {probeDir, probePhase, probeAgent, probeCounters = Counters {cons, msgs, rcvds, sents, ups}} secs = do
+runSampler pe@ProbeEnv {probeDir, probePhase, probeAgent, probeCounters = Counters {cons, msgs, rcvds, sents, ups, downs}} secs = do
   myThreadId >>= (`labelThread` "probe sampler")
   forever $ do
     threadDelay $ secs * 1000000
     t <- probeSeconds pe
     p <- readTVarIO probePhase
-    [cons', msgs', rcvds', sents', ups'] <- mapM readTVarIO [cons, msgs, rcvds, sents, ups]
+    [cons', msgs', rcvds', sents', ups', downs'] <- mapM readTVarIO [cons, msgs, rcvds, sents, ups, downs]
     tids <- listThreads
     statuses <- M.fromListWith (+) . map ((,1 :: Int) . show) <$> mapM threadStatus tids
     rts <- rtsProbe
@@ -443,7 +503,7 @@ runSampler pe@ProbeEnv {probeDir, probePhase, probeAgent, probeCounters = Counte
       J.object
         [ "t" .= t,
           "phase" .= p,
-          "counters" .= J.object ["cons" .= cons', "msgs" .= msgs', "rcvds" .= rcvds', "sents" .= sents', "ups" .= ups'],
+          "counters" .= J.object ["cons" .= cons', "msgs" .= msgs', "rcvds" .= rcvds', "sents" .= sents', "ups" .= ups', "downs" .= downs'],
           "threads" .= length tids,
           "statuses" .= statuses,
           "rts" .= rts,

@@ -38,8 +38,10 @@ import Simplex.Messaging.Agent.Client (AgentClient (..), AgentOpState (..), SMPC
 import Simplex.Messaging.Agent.Stats (getAgentSMPServerStats)
 import Simplex.Messaging.Agent.Store.Common (withTransaction)
 import qualified Simplex.Messaging.Agent.Store.DB as DB
-import Simplex.Messaging.Client (TBQueueInfo (..), getProtocolClientQueuesInfo, pClientSentCommandsCount)
+import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Simplex.Messaging.Client (ProtocolClient (..), TBQueueInfo (..), getProtocolClientQueuesInfo, pClientLastReceived, pClientSentCommandsCount, pClientTimeoutErrorCount)
 import Simplex.Messaging.Encoding.String (strEncode)
+import Simplex.Messaging.Transport (THandleParams (..))
 import System.Mem (performBlockingMajorGC)
 import System.Timeout (timeout)
 
@@ -129,7 +131,9 @@ agentProbe c = do
       Just (Right SMPConnectedClient {connectedClient = smp}) -> do
         (TBQueueInfo {qLength = sndLen}, TBQueueInfo {qLength = rcvLen}) <- getProtocolClientQueuesInfo smp
         sent <- pClientSentCommandsCount smp
-        pure $ J.object ["server" .= B.unpack (strEncode srv), "sndQ" .= sndLen, "rcvQ" .= rcvLen, "sentCommands" .= sent]
+        idle <- diffUTCTime <$> getCurrentTime <*> pClientLastReceived smp
+        timeouts <- pClientTimeoutErrorCount smp
+        pure $ J.object ["server" .= B.unpack (strEncode srv), "sndQ" .= sndLen, "rcvQ" .= rcvLen, "sentCommands" .= sent, "idle" .= (realToFrac idle :: Double), "timeouts" .= timeouts, "session" .= B.unpack (strEncode $ sessionId $ thParams smp)]
       Just (Left _) -> pure $ J.object ["server" .= B.unpack (strEncode srv), "error" .= True]
       Nothing -> pure $ J.object ["server" .= B.unpack (strEncode srv), "connecting" .= True]
   locks <- readTVarIO (connLocks c)

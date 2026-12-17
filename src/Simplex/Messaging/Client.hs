@@ -124,6 +124,8 @@ module Simplex.Messaging.Client
     pClientSndQ,
     pClientSentCommandsCount,
     pClientSentCommands,
+    pClientLastReceived,
+    pClientTimeoutErrorCount,
     Request (..),
     smpClientStub,
     sendProtocolCommand_,
@@ -186,6 +188,7 @@ import Simplex.Messaging.Transport.KeepAlive
 import Simplex.Messaging.Transport.Shared (ChainCertificates (..), chainIdCaCerts, x509validate)
 import Simplex.Messaging.Util
 import Simplex.Messaging.Version
+import qualified System.IO as IO
 import System.Mem.Weak (Weak, deRefWeak)
 import System.Timeout (timeout)
 
@@ -703,7 +706,9 @@ getProtocolClient g nm transportSession@(_, srv, _) cfg@ProtocolClientConfig {qS
               -- sendProtocolCommand/getResponse updates counter for each command
               cnt <- readTVarIO timeoutErrorCount
               -- drop client when maxCnt of commands have timed out in sequence, but only after some time has passed after last received response
-              when (maxCnt == 0 || cnt < maxCnt || diff < recoverWindow) $ loop smpPingInterval
+              if maxCnt == 0 || cnt < maxCnt || diff < recoverWindow
+                then loop smpPingInterval
+                else getCurrentTime >>= \now -> IO.hPutStrLn IO.stderr $ "monitor: client dropped at " <> show now <> ", timeouts " <> show cnt <> ", since last received " <> show diff
         recoverWindow = 15 * 60 -- seconds
         maxCnt = smpPingCount networkConfig
 
@@ -777,6 +782,12 @@ pClientSentCommandsCount ProtocolClient {client_ = PClient {sentCommands}} = M.s
 
 pClientSentCommands :: ProtocolClient v err msg -> TMap CorrId (Request err msg)
 pClientSentCommands ProtocolClient {client_ = PClient {sentCommands}} = sentCommands
+
+pClientLastReceived :: ProtocolClient v err msg -> IO UTCTime
+pClientLastReceived ProtocolClient {client_ = PClient {lastReceived}} = readTVarIO lastReceived
+
+pClientTimeoutErrorCount :: ProtocolClient v err msg -> IO Int
+pClientTimeoutErrorCount ProtocolClient {client_ = PClient {timeoutErrorCount}} = readTVarIO timeoutErrorCount
 
 -- | SMP client error type.
 data ProtocolClientError err
