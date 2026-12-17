@@ -68,31 +68,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - run: agent-receive-first-base-then-r2
+          - run: agent-send-first-diag-base
             role: measured
-            env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
+            env: PINNED_ORDER=send-first PINNED_N=5000
             rts: -N1 -A4m -kc4k -xn -T
-            variants: c-base c-r2
-          - run: agent-receive-first-r2-then-base
+            variants: c-base
+          - run: agent-send-first-diag-r2
             role: measured
-            env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
+            env: PINNED_ORDER=send-first PINNED_N=5000
             rts: -N1 -A4m -kc4k -xn -T
-            variants: c-r2 c-base
-          - run: agent-send-first-base-then-r2
-            role: measured
-            env: PINNED_ORDER=send-first PINNED_N=5000 PINNED_RECORD=0
-            rts: -N1 -A4m -kc4k -xn -T
-            variants: c-base c-r2
-          - run: server-postgres
-            role: srv-measured
-            env: PINNED_STORE=postgres PINNED_N=100000 PINNED_RECORD=0
-            rts: -N -A16m -F1.2 -T
-            variants: c-base c-r2
-          - run: server-memory
-            role: srv-measured
-            env: PINNED_STORE=memory PINNED_N=100000 PINNED_RECORD=0
-            rts: -N -A16m -F1.2 -T
-            variants: c-base c-r2
+            variants: c-r2
     services:
       postgres:
         image: postgres:15
