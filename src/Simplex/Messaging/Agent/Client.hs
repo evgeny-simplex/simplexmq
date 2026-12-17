@@ -2178,7 +2178,7 @@ deleteQueue c nm rq@RcvQueue {rcvId, rcvPrivateKey} = do
 
 deleteNewQueue :: AgentClient -> SMPTransportSession -> NewRcvQueue -> AM ()
 deleteNewQueue c tSess RcvQueue {rcvId, rcvPrivateKey} =
-  withLogClient c NRMBackground tSess (unEntityId rcvId) "DEL" $ \smp ->
+  withLogClient c NRMBackground tSess (SBS.fromShort $ unEntityId rcvId) "DEL" $ \smp ->
     deleteSMPQueue (connectedClient smp) NRMBackground rcvPrivateKey rcvId
 
 deleteQueues :: AgentClient -> NetworkRequestMode -> [RcvQueue] -> AM' [(RcvQueue, Either AgentErrorType ())]

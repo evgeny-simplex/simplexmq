@@ -165,6 +165,7 @@ import Simplex.Messaging.Server.QueueStore.Postgres.Migrations
 import Simplex.Messaging.Server.QueueStore.Types (QueueStoreClass (..))
 #endif
 #if defined(conn_lock_checks)
+import qualified Data.ByteString.Short as SBS
 import Simplex.Messaging.Agent.Client (deleteQueues, withLockMap)
 import qualified Simplex.Messaging.TMap as TM
 #endif
@@ -5626,7 +5627,7 @@ waitHeld :: HasCallStack => TMVar () -> IO ()
 waitHeld held = timeout 5_000000 (atomically $ takeTMVar held) `shouldReturn` Just ()
 
 withStepLock :: AgentClient -> ConnId -> IO a -> IO a
-withStepLock AgentClient {invLocks} connId = withLockMap invLocks ("step " <> connId) "test"
+withStepLock AgentClient {invLocks} connId = withLockMap invLocks (SBS.toShort $ "step " <> connId) "test"
 
 waitSndDelivery :: HasCallStack => AgentClient -> IO ()
 waitSndDelivery c = go (100 :: Int)
