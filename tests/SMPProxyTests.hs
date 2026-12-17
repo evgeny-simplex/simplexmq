@@ -82,6 +82,8 @@ smpProxyTests = do
       testSessionEndResponseMessage False
     it "passes no response without its message when the session ends, events buffered" $ \_ ->
       testSessionEndResponseMessage True
+    it "passes subscription and acknowledgement responses while the message queue is full" $ \_ ->
+      testFullQueueResponses
   describe "agent client reconnection" $ do
     it "reconnects after a connect is cancelled mid-flight" $ \_ ->
       testAgentClientReconnectAfterCancel
@@ -701,6 +703,31 @@ testSessionEndResponseMessage buffered =
     decryptMsgV3 (C.dh' srvDh rdhPriv) msgId body `shouldBe` Right "hello"
     (_, _, [(_, STEvent (Right (SMP.MSG RcvMessage {msgId = msgId'})))]) <- atomically $ readTBQueue msgQ'
     msgId' `shouldBe` msgId
+
+testFullQueueResponses :: HasTestEnv => IO ()
+testFullQueueResponses =
+  withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ -> do
+    g <- C.newRandom
+    ts <- getCurrentTime
+    let connect clientId msgQ_ = either (fail . show) pure =<< getProtocolClient g NRMBackground (clientId, testSMPServer, Nothing) defaultSMPClientConfig {bufferEvents = True} [] msgQ_ ts (\_ -> pure ())
+    sc <- connect 1 Nothing
+    (rPub, rPriv) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    (rdhPub, _ :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+    SMP.QIK {rcvId, sndId} <- runExceptT' $ createSMPQueue sc NRMBackground Nothing (rPub, rPriv) rdhPub Nothing SMOnlyCreate (QRMessaging Nothing) Nothing
+    runExceptT' $ sendSMPMessage sc NRMBackground Nothing sndId noMsgFlags "hello"
+    runExceptT' $ sendSMPMessage sc NRMBackground Nothing sndId noMsgFlags "hello again"
+    msgQ <- newTBQueueIO 1
+    c <- connect 2 $ Just msgQ
+    let fill = atomically $ writeTBQueue msgQ (transportSession' c, thParams c, [(NoEntity, STEvent (Right SMP.OK))])
+    fill
+    timeout 5000000 (runExceptT $ subscribeSMPQueue c rPriv rcvId) `shouldReturn` Just (Right Nothing)
+    (_, _, [(_, STEvent (Right SMP.OK))]) <- atomically $ readTBQueue msgQ
+    (_, _, [(_, STEvent (Right (SMP.MSG RcvMessage {msgId})))]) <- atomically $ readTBQueue msgQ
+    fill
+    timeout 5000000 (runExceptT $ ackSMPMessage c rPriv rcvId msgId) `shouldReturn` Just (Right False)
+    (_, _, [(_, STEvent (Right SMP.OK))]) <- atomically $ readTBQueue msgQ
+    (_, _, [(_, STEvent (Right (SMP.MSG RcvMessage {msgId = msgId'})))]) <- atomically $ readTBQueue msgQ
+    msgId' `shouldNotBe` msgId
 
 -- Bug B (same root cause as the proxy, in the messaging agent): getSMPServerClient inserts an
 -- empty SessionVar into smpClients, then connects inside newProtocolClient's tryAllErrors, which
