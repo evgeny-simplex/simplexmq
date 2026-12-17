@@ -20,6 +20,7 @@ import Data.Aeson ((.=))
 import qualified Data.Aeson as J
 import qualified Data.Aeson.Key as JK
 import qualified Data.ByteString.Char8 as B
+import Data.IORef (readIORef)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, mapMaybe)
@@ -35,7 +36,7 @@ import GHC.Stack.CloneStack (StackEntry (..), cloneThreadStack, decode)
 import GHC.Stats (GCDetails (..), RTSStats (..), getRTSStats)
 import Numeric (readHex)
 import Simplex.Messaging.Agent.Client (AgentClient (..), AgentOpState (..), SMPConnectedClient (..), SessionVar (..), agentClientStore)
-import Simplex.Messaging.Agent.Stats (getAgentSMPServerStats)
+import Simplex.Messaging.Agent.Stats (getAgentSMPServerStats, probeAckTimeouts, probeLateAcks)
 import Simplex.Messaging.Agent.Store.Common (withTransaction)
 import qualified Simplex.Messaging.Agent.Store.DB as DB
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
@@ -146,9 +147,13 @@ agentProbe c = do
     pure $ JK.fromText n .= J.object ["suspended" .= opSuspended, "inProgress" .= opsInProgress]
   st <- readTVarIO (agentState c)
   stats <- mapM getAgentSMPServerStats . M.elems =<< readTVarIO (smpServersStats c)
+  ackTimeouts <- readIORef probeAckTimeouts
+  lateAcks <- readIORef probeLateAcks
   pure $
     J.object
-      [ "msgQ" .= msgQLen,
+      [ "ackTimeouts" .= ackTimeouts,
+        "lateAcks" .= lateAcks,
+        "msgQ" .= msgQLen,
         "subQ" .= subQLen,
         "clients" .= clientsInfo,
         "locks" .= M.size locks,

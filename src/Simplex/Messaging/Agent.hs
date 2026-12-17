@@ -2871,6 +2871,7 @@ ackQueueResult c RcvQueue {userId, server} = \case
   Right drained -> drained <$ incSMPServerStat c userId server ackMsgs
   Left (SMP _ SMP.NO_MSG) -> False <$ incSMPServerStat c userId server ackNoMsgErrs
   Left e -> do
+    when (temporaryOrHostError e) $ liftIO $ probeCount probeAckTimeouts
     unless (temporaryOrHostError e) $ incSMPServerStat c userId server ackOtherErrs
     throwE e
 
@@ -3602,6 +3603,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
         commitAck `catchAllErrors` (notify' connId . ERR)
       where
         commitAck = do
+          liftIO $ probeCount probeLateAcks
           r <- tryAllErrors $ ackQueueResult c rq r_
           events <- newTVarIO []
           let notifyLate corrId e = atomically $ modifyTVar' events ((corrId, connId, AEvt SAEConn e) :)
