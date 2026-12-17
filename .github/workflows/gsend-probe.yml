@@ -20,11 +20,54 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: n5000-xn
+          - name: study5000
+            order: send-first
             n: 5000
+            group: 5000
             rcpt: 1
-            rts: -N1 -A4m -kc4k -xn -T
-            heap: ""
+            tbq: ""
+            wait: 900
+            s3state: S3 sent first
+            s4state: S4 received after the send
+          - name: study250
+            order: send-first
+            n: 5000
+            group: 250
+            rcpt: 1
+            tbq: ""
+            wait: 900
+            s3state: S3 sent first
+            s4state: S4 received after the send
+          - name: offline-q4096
+            order: offline
+            n: 5000
+            group: 5000
+            rcpt: 0
+            tbq: 4096
+            osend: 1
+            wait: 3600
+            s3state: S2 restarted and subscribed
+            s4state: S4 resubscribed during a send
+          - name: offline-q1024
+            order: offline
+            n: 5000
+            group: 5000
+            rcpt: 0
+            tbq: 1024
+            osend: 1
+            wait: 3600
+            s3state: S2 restarted and subscribed
+            s4state: S4 resubscribed during a send
+          - name: offline-nosend-q4096
+            order: offline
+            n: 5000
+            group: 5000
+            rcpt: 0
+            tbq: 4096
+            osend: 0
+            wait: 3600
+            s3state: S2 restarted and subscribed
+            s4state: S4 resubscribed during a send
     name: ${{ matrix.name }}
     steps:
       - name: Checkout code
@@ -60,28 +103,30 @@ jobs:
 
       - name: Start probe
         env:
-          PINNED_ORDER: send-first
+          PINNED_ORDER: ${{ matrix.order }}
           PINNED_N: ${{ matrix.n }}
-          PINNED_GROUP: ${{ matrix.n }}
+          PINNED_GROUP: ${{ matrix.group }}
           PINNED_IDLE: 0
           PINNED_SAMPLE: 10
           PINNED_STOP: S5
           PINNED_RCPT: ${{ matrix.rcpt }}
           PINNED_TBQ: ${{ matrix.tbq }}
-          PINNED_HEAP_FILE: ${{ matrix.heap }}
+          PINNED_PENDING: 2
+          PINNED_SEND_DELAY: 10
+          PINNED_OFFLINE_SEND: ${{ matrix.osend }}
+          PINNED_WAIT: ${{ matrix.wait }}
         run: |
           mkdir -p tests/tmp results
           rm -rf tests/tmp/90*
-          if [ -n "$PINNED_HEAP_FILE" ]; then export PINNED_HEAP="$PINNED_HEAP_FILE"; fi
           export PINNED_ROLE=measured PINNED_OUT=results/census.jsonl PINNED_PORT_BASE=16000
           export PINNED_LABEL="$(git log -1 --format=%s | cut -c 1-60) | ${{ matrix.name }}"
-          nohup timeout 19000 "$RUNNER_TEMP/simplexmq-test" +RTS ${{ matrix.rts }} -RTS > results/probe.log 2>&1 &
+          nohup timeout 19000 "$RUNNER_TEMP/simplexmq-test" +RTS -N1 -A4m -kc4k -xn -T -RTS > results/probe.log 2>&1 &
           echo $! > "$RUNNER_TEMP/probe.pid"
 
       - name: Wait for the S3 census
         run: |
           for i in $(seq 1 360); do
-            if grep -q '"state":"S3 sent first"' results/states.jsonl 2>/dev/null; then break; fi
+            if grep -q '"state":"${{ matrix.s3state }}"' results/states.jsonl 2>/dev/null; then break; fi
             if ! kill -0 "$(cat "$RUNNER_TEMP/probe.pid")" 2>/dev/null; then break; fi
             sleep 10
           done
@@ -97,7 +142,7 @@ jobs:
       - name: Wait for the S4 census
         run: |
           for i in $(seq 1 720); do
-            if grep -q '"state":"S4 received after the send"' results/states.jsonl 2>/dev/null; then break; fi
+            if grep -q '"state":"${{ matrix.s4state }}"' results/states.jsonl 2>/dev/null; then break; fi
             if ! kill -0 "$(cat "$RUNNER_TEMP/probe.pid")" 2>/dev/null; then break; fi
             sleep 10
           done
