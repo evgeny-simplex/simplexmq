@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [c-base, c-r2]
+        variant: [c3-base, c3-head]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -68,31 +68,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - run: agent-receive-first-base-then-r2
-            role: measured
-            env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
-            rts: -N1 -A4m -kc4k -xn -T
-            variants: c-base c-r2
-          - run: agent-receive-first-r2-then-base
-            role: measured
-            env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
-            rts: -N1 -A4m -kc4k -xn -T
-            variants: c-r2 c-base
-          - run: agent-send-first-base-then-r2
-            role: measured
-            env: PINNED_ORDER=send-first PINNED_N=5000 PINNED_RECORD=0
-            rts: -N1 -A4m -kc4k -xn -T
-            variants: c-base c-r2
-          - run: server-postgres
-            role: srv-measured
-            env: PINNED_STORE=postgres PINNED_N=100000 PINNED_RECORD=0
-            rts: -N -A16m -F1.2 -T
-            variants: c-base c-r2
           - run: server-memory
             role: srv-measured
             env: PINNED_STORE=memory PINNED_N=100000 PINNED_RECORD=0
             rts: -N -A16m -F1.2 -T
-            variants: c-base c-r2
+            variants: c3-base c3-head
+          - run: server-memory-record
+            role: srv-measured
+            env: PINNED_STORE=memory PINNED_N=100000 PINNED_RECORD=1
+            rts: -N -A16m -F1.2 -T
+            variants: c3-base c3-head
     services:
       postgres:
         image: postgres:15
@@ -137,6 +122,8 @@ jobs:
             echo "$v took $((SECONDS - start)) s"
             jq -c '{state: .census.state, seconds, blocks: .census.rts.small_blocks, live: .census.rts.live_bytes, mem: .census.rts.mem_in_use_bytes, rss: .census.rss_kib, threads: .census.threads, created: .census.threads_created, cpu: .census.cpu_seconds}' results/$v/census.jsonl || true
             port=$((port + 1000))
+            pkill -f "bin/simplexmq-test-" || true
+            sleep 5
           done
 
       - name: Upload results
