@@ -109,7 +109,7 @@ instance Encoding ByteString where
   {-# INLINE smpP #-}
 
 instance Encoding ShortByteString where
-  smpEncode = smpEncode . SB.fromShort
+  smpEncode s = SB.fromShort $ SB.cons (c2w $ lenEncode $ SB.length s) s
   {-# INLINE smpEncode #-}
   smpP = smpP >>= \s -> pure $! SB.toShort s
   {-# INLINE smpP #-}
