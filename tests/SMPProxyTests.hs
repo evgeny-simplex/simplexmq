@@ -79,7 +79,9 @@ smpProxyTests = do
     it "delivers late response to the message queue" $ \_ ->
       testLateResponseDelivered
     it "passes no response without its message when the session ends" $ \_ ->
-      testSessionEndResponseMessage
+      testSessionEndResponseMessage False
+    it "passes no response without its message when the session ends, events buffered" $ \_ ->
+      testSessionEndResponseMessage True
   describe "agent client reconnection" $ do
     it "reconnects after a connect is cancelled mid-flight" $ \_ ->
       testAgentClientReconnectAfterCancel
@@ -673,12 +675,12 @@ testLateResponseDelivered =
     (_, _, [(_, STResponse _ (Left (PCEProtocolError SMP.AUTH)))]) <- atomically $ readTBQueue msgQ
     pClientSentCommandsCount c `shouldReturn` 0
 
-testSessionEndResponseMessage :: HasTestEnv => IO ()
-testSessionEndResponseMessage =
+testSessionEndResponseMessage :: HasTestEnv => Bool -> IO ()
+testSessionEndResponseMessage buffered =
   withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ -> do
     g <- C.newRandom
     ts <- getCurrentTime
-    let connect clientId msgQ_ = either (fail . show) pure =<< getProtocolClient g NRMBackground (clientId, testSMPServer, Nothing) defaultSMPClientConfig [] msgQ_ ts (\_ -> pure ())
+    let connect clientId msgQ_ = either (fail . show) pure =<< getProtocolClient g NRMBackground (clientId, testSMPServer, Nothing) defaultSMPClientConfig {bufferEvents = buffered} [] msgQ_ ts (\_ -> pure ())
     sc <- connect 1 Nothing
     (rPub, rPriv) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
     (rdhPub, rdhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
