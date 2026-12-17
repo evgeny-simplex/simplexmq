@@ -16,10 +16,15 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [c-base, c-a, c-b, c-ab, d-base, d-b]
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
+          ref: ep/shortbs-${{ matrix.variant }}
           submodules: recursive
 
       - name: Setup Haskell
@@ -46,12 +51,13 @@ jobs:
           cabal build --enable-tests --jobs=$(nproc) -fserver_postgres --ghc-options=-O1 simplexmq-test
           mkdir -p bin
           cp "$(cabal list-bin --enable-tests -fserver_postgres --ghc-options=-O1 simplexmq-test | tail -n 1)" bin/simplexmq-test
+          git log -1 --format='%H %s' > bin/commit.txt
 
       - name: Upload test binary
         uses: actions/upload-artifact@v4
         with:
-          name: simplexmq-test-${{ github.sha }}
-          path: bin/simplexmq-test
+          name: simplexmq-test-${{ matrix.variant }}
+          path: bin
           retention-days: 3
 
   census:
@@ -62,22 +68,41 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - run: agent-receive-first
+          - run: agent-receive-first-base-then-b
             role: measured
-            env: PINNED_ORDER=receive-first PINNED_N=5000
+            env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
             rts: -N1 -A4m -kc4k -xn -T
-          - run: agent-send-first
+            variants: c-base c-b
+          - run: agent-receive-first-b-then-base
+            role: measured
+            env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
+            rts: -N1 -A4m -kc4k -xn -T
+            variants: c-b c-base
+          - run: agent-receive-first-a-then-ab
+            role: measured
+            env: PINNED_ORDER=receive-first PINNED_N=5000 PINNED_RECORD=0
+            rts: -N1 -A4m -kc4k -xn -T
+            variants: c-a c-ab
+          - run: server-postgres
+            role: srv-measured
+            env: PINNED_STORE=postgres PINNED_N=100000 PINNED_RECORD=0
+            rts: -N -A16m -F1.2 -T
+            variants: c-base c-a
+          - run: server-memory
+            role: srv-measured
+            env: PINNED_STORE=memory PINNED_N=100000 PINNED_RECORD=0
+            rts: -N -A16m -F1.2 -T
+            variants: c-base c-a
+          - run: agent-send-first-diag-base
             role: measured
             env: PINNED_ORDER=send-first PINNED_N=5000
             rts: -N1 -A4m -kc4k -xn -T
-          - run: server-memory
-            role: srv-measured
-            env: PINNED_STORE=memory PINNED_N=100000
-            rts: -N -A16m -F1.2 -T
-          - run: server-postgres
-            role: srv-measured
-            env: PINNED_STORE=postgres PINNED_N=100000
-            rts: -N -A16m -F1.2 -T
+            variants: d-base
+          - run: agent-send-first-diag-b
+            role: measured
+            env: PINNED_ORDER=send-first PINNED_N=5000
+            rts: -N1 -A4m -kc4k -xn -T
+            variants: d-b
     services:
       postgres:
         image: postgres:15
@@ -101,28 +126,34 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libnuma-dev libpq-dev jq
 
-      - name: Download test binary
+      - name: Download test binaries
         uses: actions/download-artifact@v4
         with:
-          name: simplexmq-test-${{ github.sha }}
+          pattern: simplexmq-test-*
           path: bin
 
       - name: Census
         run: |
-          chmod +x bin/simplexmq-test
-          mkdir -p tests/tmp results
-          label="$(git log -1 --format=%s | cut -c 1-60) | ${{ matrix.run }} | ${{ matrix.rts }}"
-          start=$SECONDS
-          env ${{ matrix.env }} PINNED_ROLE=${{ matrix.role }} PINNED_OUT=results/census.jsonl PINNED_LABEL="$label" PINNED_PORT_BASE=16000 \
-            timeout 16200 bin/simplexmq-test +RTS ${{ matrix.rts }} -RTS
-          echo "took $((SECONDS - start)) s"
-          jq -c '{state: .census.state, seconds, blocks: .census.rts.small_blocks, filled: .census.rts.small_filled, live: .census.rts.live_bytes, large: .census.rts.large_objects_bytes, mem: .census.rts.mem_in_use_bytes, threads: .census.threads, cpu: .census.cpu_seconds}' results/census.jsonl
+          port=16000
+          for v in ${{ matrix.variants }}; do
+            rm -rf tests/tmp
+            mkdir -p tests/tmp results/$v
+            chmod +x bin/simplexmq-test-$v/simplexmq-test
+            cp bin/simplexmq-test-$v/commit.txt results/$v/
+            cat results/$v/commit.txt
+            start=$SECONDS
+            env ${{ matrix.env }} PINNED_ROLE=${{ matrix.role }} PINNED_OUT=results/$v/census.jsonl PINNED_LABEL="$v | ${{ matrix.run }} | ${{ matrix.rts }}" PINNED_PORT_BASE=$port \
+              timeout 16200 bin/simplexmq-test-$v/simplexmq-test +RTS ${{ matrix.rts }} -RTS || echo "$v exit $?"
+            echo "$v took $((SECONDS - start)) s"
+            jq -c '{state: .census.state, seconds, blocks: .census.rts.small_blocks, live: .census.rts.live_bytes, mem: .census.rts.mem_in_use_bytes, rss: .census.rss_kib, threads: .census.threads, created: .census.threads_created, cpu: .census.cpu_seconds}' results/$v/census.jsonl || true
+            port=$((port + 1000))
+          done
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: shortbs-measure-${{ matrix.run }}-${{ github.sha }}
+          name: shortbs-measure-${{ matrix.run }}
           path: results
           retention-days: 14
           if-no-files-found: warn
