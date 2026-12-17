@@ -93,7 +93,7 @@ runServerMeasured = do
   started <- getCurrentTime
   withStoreDb store $ withSmpServerConfigOn (transport @TLS) (serverCfg store) testPort $ \_ -> do
     let census state = forM_ [state, state <> " again"] $ \state' -> do
-          v <- pinnedCensus state' []
+          v <- pinnedCensus state' (pure [])
           now <- getCurrentTime
           LB.appendFile out $ J.encode (J.object ["variant" .= label, "n" .= n, "store" .= store, "seconds" .= (realToFrac (diffUTCTime now started) :: Double), "census" .= v]) <> "\n"
           putStrLn $ "census " <> state'
@@ -339,8 +339,7 @@ runMeasured = do
         t <- forkIO $ processEvents "measured" c cs
         pure (c, t)
       census state c = forM_ [state, state <> " again"] $ \state' -> do
-        sites <- agentSites c
-        v <- pinnedCensus state' sites
+        v <- pinnedCensus state' (agentSites c)
         now <- getCurrentTime
         LB.appendFile out $ J.encode (J.object ["variant" .= label, "n" .= n, "seconds" .= (realToFrac (diffUTCTime now started) :: Double), "census" .= v]) <> "\n"
         putStrLn $ "census " <> state'
