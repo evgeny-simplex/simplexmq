@@ -117,7 +117,7 @@ processEvents name c Counters {cons, msgs, rcvds, sents, ups, downs, sentsAtSusp
   forever $
     atomically (readTBQueue (subQ c)) >>= \case
       (_, connId, AEvt SAEConn ev) -> case ev of
-        CONF confId _ _ _ -> void . forkIO $ runExceptT (A.allowConnection c connId confId (B.pack name)) >>= either (hPutStrLn stderr . ("allow: " <>) . show) pure
+        CONF confId _ _ _ -> void . forkIO $ runExceptT (A.allowConnectionAsync c "" connId confId (B.pack name)) >>= either (hPutStrLn stderr . ("allow: " <>) . show) pure
         CON _ -> incr cons
         MSG meta _ _ -> ack connId meta (if rcpt then Just "rcpt" else Nothing) >> incr msgs
         RCVD meta _ -> ack connId meta Nothing >> incr rcvds

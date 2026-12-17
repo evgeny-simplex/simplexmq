@@ -28,10 +28,14 @@ module Simplex.Messaging.Agent.Stats
     newAgentNtfServerStats',
     getAgentNtfServerStats,
     addNtfStatsData,
+    probeAckTimeouts,
+    probeLateAcks,
+    probeCount,
   ) where
 
 import Data.Aeson (FromJSON (..), FromJSONKey, ToJSON (..))
 import qualified Data.Aeson.TH as J
+import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
@@ -40,7 +44,19 @@ import Simplex.Messaging.Agent.Store.DB (FromField (..), ToField (..), fromTextF
 import Simplex.Messaging.Parsers (defaultJSON)
 import Simplex.Messaging.Protocol (NtfServer, SMPServer, XFTPServer)
 import Simplex.Messaging.Util (decodeJSON, encodeJSON)
+import System.IO.Unsafe (unsafePerformIO)
 import UnliftIO.STM
+
+probeAckTimeouts :: IORef Int
+probeAckTimeouts = unsafePerformIO $ newIORef 0
+{-# NOINLINE probeAckTimeouts #-}
+
+probeLateAcks :: IORef Int
+probeLateAcks = unsafePerformIO $ newIORef 0
+{-# NOINLINE probeLateAcks #-}
+
+probeCount :: IORef Int -> IO ()
+probeCount r = atomicModifyIORef' r $ \n -> (n + 1, ())
 
 data AgentSMPServerStats = AgentSMPServerStats
   { sentDirect :: TVar Int, -- successfully sent messages

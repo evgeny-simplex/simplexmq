@@ -2975,6 +2975,7 @@ ackQueueMessage c rq@RcvQueue {userId, connId, server, rcvSwchStatus} srvMsgId =
     Right drained -> sendMsgNtf ackMsgs $ drained && rcvSwchStatus == Just RSReceivedQEND
     Left (SMP _ SMP.NO_MSG) -> sendMsgNtf ackNoMsgErrs False
     Left e -> do
+      when (temporaryOrHostError e) $ liftIO $ probeCount probeAckTimeouts
       unless (temporaryOrHostError e) $ incSMPServerStat c userId server ackOtherErrs
       throwE e
   where
@@ -3629,7 +3630,7 @@ processSMPTransmissions c@AgentClient {subQ, smpServersStats} (tSess@(userId, sr
             runProcessSMP rq conn (toConnData conn) msg
           Right r -> lift $ processSubErr rq $ unexpectedResponse r
           Left e -> lift $ unless (temporaryClientError e) $ processSubErr rq e -- timeout/network was already reported
-        SMP.ACK _ -> case respOrErr of
+        SMP.ACK _ -> liftIO (probeCount probeLateAcks) >> case respOrErr of
           Right msg@SMP.MSG {} -> runProcessSMP rq conn (toConnData conn) msg
           _ -> pure () -- TODO process OK response to ACK
         _ -> pure () -- TODO process expired response to DEL
