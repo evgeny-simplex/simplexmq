@@ -53,6 +53,7 @@ import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
 import Simplex.Messaging.Transport (TLS, Transport (..))
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
+import System.Exit (exitSuccess)
 import System.FilePath (takeDirectory, (</>))
 import System.IO
 import System.Mem (performMajorGC)
@@ -443,6 +444,12 @@ runMeasured = do
       then do
         sendFirst c1 n
         census "S3 sent first" c1
+        stop <- lookupEnv "PINNED_STOP"
+        when (stop == Just "S3") $ do
+          peerSend peer "quit"
+          hClose (peerIn server)
+          A.disposeAgentClient c1
+          exitSuccess
         receive n
         census "S4 received after the send" c1
         suspendDuringSends "S5 suspended during sends" c1 (n + groupSize)
