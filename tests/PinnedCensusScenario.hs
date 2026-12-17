@@ -27,9 +27,10 @@ import Data.ByteString.Short (ShortByteString, fromShort, toShort)
 import Data.Either (lefts)
 import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 import qualified Data.List.NonEmpty as L
+import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Text as T
-import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import Database.SQLite.Simple (SQLData (..))
 import PinnedCensus (agentSites, pinnedCensus)
 import SMPAgentClient (agentCfg, initAgentServers, testSMPServer)
@@ -38,7 +39,7 @@ import SMPClient (cfgMS, testPort, withSmpServerConfigOn)
 import SMPClient (postgressBracket, testServerDBConnectInfo)
 #endif
 import qualified Simplex.Messaging.Agent as A
-import Simplex.Messaging.Agent.Client (AgentClient (..), agentClientStore)
+import Simplex.Messaging.Agent.Client (AgentClient (..), AgentOpState (..), DeliveryDiag (..), agentClientStore, deliveryDiag)
 import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (..), InitialAgentServers (..))
 import Simplex.Messaging.Agent.Protocol (AEvent (..), AEvt (..), ConnectionMode (..), ConnectionRequestUri, CreatedConnLink (..), MsgMeta (..), SAEntity (..), SConnectionMode (..))
 import Simplex.Messaging.Agent.Store.Common (withTransaction)
@@ -371,6 +372,7 @@ runMeasured = do
         keys <- take groupSize . fst <$> memberConnIds c
         s0 <- readTVarIO sents
         t0 <- getCurrentTime
+        sampler <- forkIO $ sampleOps (takeDirectory out </> "ops.jsonl") state c cs t0 s0
         sendBatch c keys "measured message"
         t1 <- getCurrentTime
         A.suspendAgent c suspendDelay
@@ -382,6 +384,7 @@ runMeasured = do
         let k = length keys
         waitCount "measured SENT after foreground" sents (s0 + k)
         t3 <- getCurrentTime
+        killThread sampler
         let secs a b = realToFrac (diffUTCTime b a) :: Double
             result =
               J.object
@@ -471,3 +474,39 @@ runMeasured = do
 
 suspendDelay :: Int
 suspendDelay = 600000000
+
+sampleOps :: FilePath -> String -> AgentClient -> Counters -> UTCTime -> Int -> IO ()
+sampleOps path state c Counters {msgs, sents} t0 s0 = forever $ do
+  now <- getCurrentTime
+  v <- atomically $ do
+    st <- readTVar (agentState c)
+    ops <- forM opSels $ \(name, sel) -> (\AgentOpState {opSuspended, opsInProgress} -> name .= (opSuspended, opsInProgress)) <$> readTVar (sel c)
+    diag <- forM diagSels $ \(name, sel) -> (name .=) <$> readTVar (sel deliveryDiag)
+    errs <- readTVar (diagErrors deliveryDiag)
+    sent <- readTVar sents
+    rcvd <- readTVar msgs
+    mq <- lengthTBQueue (msgQ c)
+    sq <- lengthTBQueue (subQ c)
+    cmdWorkers <- M.size <$> readTVar (asyncCmdWorkers c)
+    deliveryWorkers <- M.size <$> readTVar (smpDeliveryWorkers c)
+    pure . J.object $
+      [ "state" .= state,
+        "seconds" .= (realToFrac (diffUTCTime now t0) :: Double),
+        "agent_state" .= show st,
+        "ops" .= J.object ops,
+        "sent" .= (sent - s0),
+        "msgs" .= rcvd,
+        "msg_q" .= mq,
+        "sub_q" .= sq,
+        "cmd_workers" .= cmdWorkers,
+        "delivery_workers" .= deliveryWorkers,
+        "errors" .= errs
+      ]
+        <> diag
+  LB.appendFile path $ J.encode v <> "\n"
+  threadDelay 1000000
+  where
+    opSels :: [(J.Key, AgentClient -> TVar AgentOpState)]
+    opSels = [("rcv_network", rcvNetworkOp), ("snd_files", sndFilesOp), ("msg_delivery", msgDeliveryOp), ("snd_network", sndNetworkOp), ("database", databaseOp)]
+    diagSels :: [(J.Key, DeliveryDiag -> TVar Int)]
+    diagSels = [("delivery_items", diagDeliveryItems), ("sending", diagSending), ("retrying", diagRetrying), ("retry_blocked", diagRetryBlocked), ("cmd_items", diagCmdItems)]
