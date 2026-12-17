@@ -20,24 +20,25 @@ module PinnedCensus
   )
 where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.STM
 import Control.Monad
 import Data.Aeson ((.=))
 import qualified Data.Aeson as J
 import Data.Bits (complement, shiftR, (.&.))
 import qualified Data.ByteArray as BA
+import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Internal (ByteString (..))
 import Data.ByteString.Short (ShortByteString)
 import Data.List (foldl')
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, listToMaybe)
 import qualified Data.Set as S
 import Data.Word (Word64)
 import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Ptr (Ptr, ptrToWordPtr)
 import Foreign.Storable (peekElemOff)
-import GHC.Conc.Sync (listThreads)
+import GHC.Conc.Sync (fromThreadId, listThreads)
 import GHC.Exts (Int (..), MutableByteArray#, RealWorld, Word (..), addr2Int#, getSizeofMutableByteArray#, int2Word#, mutableByteArrayContents#)
 import GHC.ForeignPtr (ForeignPtr (..), ForeignPtrContents (..))
 import GHC.IO (IO (..))
@@ -49,6 +50,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Protocol (ProtocolServer (..))
 import Simplex.Messaging.Transport (EntityId (..), THandleAuth (..), THandleParams (..), TransportPeer (..))
 import System.CPUTime (getCPUTime)
+import System.Environment (lookupEnv)
 import System.Mem (performBlockingMajorGC)
 
 data PinnedArray = PinnedArray {arrayAddr :: Word64, arrayBytes :: Int, valueBytes :: Int}
@@ -199,9 +201,8 @@ majorGC = go (50 :: Int)
       major <- c_lastGcMajor
       when (major == 0 && n > 0) $ threadDelay 20000 >> go (n - 1)
 
-censusBlocks :: IO ([Word64], M.Map Word64 BlockInfo)
-censusBlocks = do
-  let maxBlocks = 300000
+censusBlocks :: Int -> IO ([Word64], M.Map Word64 BlockInfo)
+censusBlocks maxBlocks = do
   statsP <- mallocBytes (8 * 32)
   blocksP <- mallocBytes (8 * 3 * maxBlocks)
   n <- c_pinnedCensus statsP blocksP maxBlocks
@@ -216,16 +217,25 @@ censusBlocks = do
   free blocksP
   pure (stats, M.fromList blocks)
 
-censusAfterMajorGC :: Int -> IO ([Word64], M.Map Word64 BlockInfo)
-censusAfterMajorGC retries = do
+censusAfterMajorGC :: Int -> Int -> IO (Maybe Int, [Word64], M.Map Word64 BlockInfo)
+censusAfterMajorGC maxBlocks retries = do
   majorGC
-  r@(stats, _) <- censusBlocks
-  if stats !! 15 + 1 /= stats !! 22 && retries > 0 then censusAfterMajorGC (retries - 1) else pure r
+  rss <- residentKiB
+  (stats, blocks) <- censusBlocks maxBlocks
+  if stats !! 15 + 1 /= stats !! 22 && retries > 0 then censusAfterMajorGC maxBlocks (retries - 1) else pure (rss, stats, blocks)
 
-pinnedCensus :: String -> [Site] -> IO J.Value
-pinnedCensus label sites = do
-  (stats, blocks) <- censusAfterMajorGC 5
+residentKiB :: IO (Maybe Int)
+residentKiB = do
+  status <- B.lines <$> B.readFile "/proc/self/status"
+  pure $ listToMaybe [kib | l <- status, ["VmRSS:", x, "kB"] <- [B.words l], Just (kib, _) <- [B.readInt x]]
+
+pinnedCensus :: String -> IO [Site] -> IO J.Value
+pinnedCensus label getSites = do
+  record <- (/= Just "0") <$> lookupEnv "PINNED_RECORD"
+  sites <- if record then getSites else pure []
+  (rss, stats, blocks) <- censusAfterMajorGC (if record then 300000 else 0) 5
   threads <- length <$> listThreads
+  created <- fromThreadId <$> forkIO (pure ())
   cpu <- getCPUTime
   let siteBlocks = M.fromListWith S.union [(blockOf (arrayAddr a), S.singleton (siteName s)) | s <- sites, a <- siteArrays s]
       inCensus = M.intersectionWith (,) blocks siteBlocks
@@ -238,6 +248,8 @@ pinnedCensus label sites = do
       [ "state" .= label,
         "rts" .= J.object (zipWith (.=) statNames stats),
         "threads" .= threads,
+        "threads_created" .= created,
+        "rss_kib" .= rss,
         "cpu_seconds" .= (fromIntegral cpu / 1e12 :: Double),
         "arrays_per_block" .= histogram [1, 2, 4, 8, 16, 32, 64] (map blockArrays (M.elems blocks)),
         "filled_per_block" .= histogram [512, 1024, 2048, 3072, 4096] (map blockFilled (M.elems blocks)),
