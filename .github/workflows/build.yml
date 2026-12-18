@@ -429,10 +429,25 @@ jobs:
 
       - name: Test with PostgreSQL agent store
         if: ${{ !cancelled() && steps.build-client-postgres.outcome == 'success' }}
-        timeout-minutes: 120
+        timeout-minutes: 300
         shell: bash
         env: *test-env
-        run: scripts/ci/run-tests.sh ./simplexmq-test-client-postgres
+        run: |
+          status=0
+          for i in 1 2 3 4; do
+            echo "== suite repetition $i of 4, started $(date -u +%T)"
+            scripts/ci/run-tests.sh ./simplexmq-test-client-postgres || { echo "== suite repetition $i failed"; status=1; }
+          done
+          for i in $(seq 1 30); do
+            if ./simplexmq-test-client-postgres -m "/Client notices/" > "notice-$i.log" 2>&1; then
+              echo "notice test alone, run $i: ok"
+            else
+              echo "notice test alone, run $i: FAILED"
+              tail -n 30 "notice-$i.log"
+              status=1
+            fi
+          done
+          exit $status
 
       - name: Check generated files
         if: ${{ !cancelled() }}
@@ -527,7 +542,7 @@ jobs:
           key: ${{ steps.keys.outputs.dist }}-O0-${{ env.branch }}-${{ github.sha }}
 
   build-reduced:
-    name: "ubuntu-${{ matrix.os }}-${{ matrix.arch }}, GHC: ${{ matrix.ghc }}${{ matrix.client_postgres && ', PostgreSQL agent store' || '' }}"
+    name: "ubuntu-${{ matrix.os }}-${{ matrix.arch }}, GHC: ${{ matrix.ghc }}${{ matrix.client_postgres && ', PostgreSQL agent store' || '' }}, rep ${{ matrix.rep }}"
     needs: maybe-release
     if: needs.maybe-release.outputs.reduced == 'true'
     permissions:
@@ -539,12 +554,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        rep: [1, 2, 3]
         include:
-          - os: 24.04
-            os_underscore: 24_04
-            arch: x86-64
-            runner: "ubuntu-24.04"
-            ghc: "9.14.2"
           - os: 24.04
             os_underscore: 24_04
             arch: x86-64
