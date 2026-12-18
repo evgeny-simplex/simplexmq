@@ -303,7 +303,8 @@ runMicro = do
                 riAgentMsgStr = agentMsgStr
               }
       forM_ [B.length body, B.length agentMsgStr, B.length enc2, B.length envelope, B.length clientMsg, B.length cbEnc, B.length clientEnvelope, B.length tForAuth, B.length tToSend, B.length batch1, B.length block, B.length decBlock, B.length encRcvBody] $ \n -> void (evaluate n)
-      let m = micro attrs
+      let m :: forall b. String -> Int -> IORef b -> (b -> IO Int) -> IO ()
+          m = micro attrs
       m "S01 smpEncode AgentMessage (encodeAgentMsgStr)" k si $ \SendInputs {siAgentMsg} -> evaluate (B.length (smpEncode siAgentMsg))
       m "S02 smpEncode AMessage (snd_message_bodies.agent_msg)" k si $ \SendInputs {siAMsg} -> evaluate (B.length (smpEncode siAMsg))
       m "S03 sha256Hash AgentMessage (internal_hash)" k si $ \SendInputs {siAgentMsgStr} -> evaluate (B.length (C.sha256Hash siAgentMsgStr))
