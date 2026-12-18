@@ -15,7 +15,7 @@ module EncodersCensus (encodersCensusRole) where
 
 import AgentTests.DoubleRatchetTests (initRatchets, initRatchetsKEMAccepted)
 import AgentTests.FunctionalAPITests (getSMPAgentClient')
-import Control.Concurrent (MVar, forkIO, killThread, newMVar, threadDelay, withMVar)
+import Control.Concurrent (MVar, forkIO, killThread, newEmptyMVar, newMVar, putMVar, takeMVar, threadDelay, withMVar)
 import Control.Concurrent.STM
 import Control.Exception (evaluate)
 import Control.Monad
@@ -30,11 +30,15 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import Data.Time.Clock.System (getSystemTime)
-import Data.Word (Word64)
+import Data.Word (Word64, Word8)
+import qualified Data.X509 as X
 import Foreign.Marshal.Alloc (mallocBytes)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekElemOff)
 import GHC.Stats (RTSStats (..), getRTSStats)
+import qualified Network.Socket as S
+import qualified Network.Socket.ByteString as SB
+import qualified Network.TLS as T
 import SMPAgentClient (agentCfg, initAgentServers)
 import SMPClient (cfgMS, testPort, updateCfg, withSmpServerConfigOn)
 import qualified Simplex.Messaging.Agent as A
@@ -55,7 +59,7 @@ import Simplex.Messaging.Parsers (parseAll)
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.Server.Env.STM (AStoreType (..), ServerConfig (msgQueueQuota), defaultMsgQueueQuota)
 import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
-import Simplex.Messaging.Transport (SMPVersion, SessionId, THandleParams (..), TLS, Transport (..), TransportPeer (..), currentClientSMPRelayVersion, smpBlockSize, supportedServerSMPRelayVRange)
+import Simplex.Messaging.Transport (SMPVersion, SessionId, THandleParams (..), TLS, Transport (..), TransportConfig (..), TransportPeer (..), currentClientSMPRelayVersion, defaultSupportedParams, smpBlockSize, supportedServerSMPRelayVRange)
 import Simplex.Messaging.Version (maxVersion)
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
@@ -208,7 +212,8 @@ data RcvInputs = RcvInputs
     riEncAgentMsg :: B.ByteString,
     riAlice :: CR.Ratchet 'C.X448,
     riRatchetJSON :: B.ByteString,
-    riAgentMsgStr :: B.ByteString
+    riAgentMsgStr :: B.ByteString,
+    riAckBatch :: B.ByteString
   }
 
 runMicro :: HasTestEnv => IO ()
@@ -287,6 +292,8 @@ runMicro = do
           srvBatch = SMP.tEncodeBatch1 True (Nothing, srvT)
       block <- either (error . show) pure $ C.sbEncrypt sk blockNonce srvBatch (smpBlockSize - 16)
       decBlock <- either (error . show) pure $ C.sbDecrypt sk blockNonce block
+      let ackT = SMP.encodeTransmissionForAuth ps (SMP.CorrId corrId, rcvId, SMP.Cmd SMP.SRecipient (SMP.ACK msgId))
+          ackBatch = SMP.tEncodeBatch1 True (Just (SMP.TASignature (C.ASignature C.SEd25519 (C.sign' rcvPriv (SMP.tForAuth ackT))), Nothing), SMP.tToSend ackT)
       ri <-
         newIORef
           =<< evaluate
@@ -300,9 +307,10 @@ runMicro = do
                 riEncAgentMsg = enc2,
                 riAlice = alice1,
                 riRatchetJSON = LB.toStrict (J.encode alice1),
-                riAgentMsgStr = agentMsgStr
+                riAgentMsgStr = agentMsgStr,
+                riAckBatch = ackBatch
               }
-      forM_ [B.length body, B.length agentMsgStr, B.length enc2, B.length envelope, B.length clientMsg, B.length cbEnc, B.length clientEnvelope, B.length tForAuth, B.length tToSend, B.length batch1, B.length block, B.length decBlock, B.length encRcvBody] $ \n -> void (evaluate n)
+      forM_ [B.length body, B.length agentMsgStr, B.length enc2, B.length envelope, B.length clientMsg, B.length cbEnc, B.length clientEnvelope, B.length tForAuth, B.length tToSend, B.length batch1, B.length block, B.length decBlock, B.length encRcvBody, B.length ackBatch] $ \n -> void (evaluate n)
       let m :: forall b. String -> Int -> IORef b -> (b -> IO Int) -> IO ()
           m = micro attrs
       m "S01 smpEncode AgentMessage (encodeAgentMsgStr)" k si $ \SendInputs {siAgentMsg} -> evaluate (B.length (smpEncode siAgentMsg))
@@ -356,6 +364,49 @@ runMicro = do
         let SMP.TransmissionForAuth {SMP.tForAuth = a, SMP.tToSend = b} = SMP.encodeTransmissionForAuth ps (SMP.CorrId corrId, rcvId, SMP.Cmd SMP.SRecipient (SMP.ACK msgId))
             sig = C.sign' rcvPriv a
          in evaluate (B.length (SMP.tEncodeBatch1 True (Just (SMP.TASignature (C.ASignature C.SEd25519 sig), Nothing), b)))
+      m "S19 sbEncrypt ACK block (tPutBlock)" k ri $ \RcvInputs {riAckBatch} -> evaluate (bsLen (C.sbEncrypt sk blockNonce riAckBatch (smpBlockSize - 16)))
+  runTlsMicro k
+
+runTlsMicro :: Int -> IO ()
+runTlsMicro k = do
+  (cs, ss) <- S.socketPair S.AF_UNIX S.Stream S.defaultProtocol
+  captured <- newIORef Nothing
+  cred <- either error id <$> T.credentialLoadX509 "tests/fixtures/server.crt" "tests/fixtures/server.key"
+  let serverBackend =
+        T.Backend
+          { T.backendFlush = pure (),
+            T.backendClose = S.close ss,
+            T.backendSend = \b -> readIORef captured >>= maybe (SB.sendAll ss b) (writeIORef captured . Just . (b :)),
+            T.backendRecv = recvExactly ss
+          }
+      serverParams = T.defaultParamsServer {T.serverShared = T.defaultShared {T.sharedCredentials = T.Credentials [cred]}, T.serverSupported = defaultSupportedParams}
+      clientParams = (T.defaultParamsClient "localhost" "") {T.clientHooks = T.defaultClientHooks {T.onServerCertificate = \_ _ _ _ -> pure []}, T.clientSupported = defaultSupportedParams}
+  sctx <- T.contextNew serverBackend serverParams
+  cctx <- T.contextNew cs clientParams
+  serverDone <- newEmptyMVar
+  _ <- forkIO $ T.handshake sctx >> putMVar serverDone ()
+  T.handshake cctx
+  takeMVar serverDone
+  tls <- getTransportConnection TransportConfig {logTLSErrors = True, transportTimeout = Nothing} False (X.CertificateChain []) cctx :: IO (TLS 'TClient)
+  let block = B.replicate smpBlockSize '#'
+      attrs = ["pq" .= ("any" :: String), "size" .= smpBlockSize]
+  ref <- newIORef =<< evaluate block
+  drainBuf <- mallocBytes 65536 :: IO (Ptr Word8)
+  drain <- forkIO . forever $ S.recvBuf ss drainBuf 65536
+  micro attrs "T01 TLS send of a block (cPut)" k ref $ \b -> cPut tls b >> pure (B.length b)
+  killThread drain
+  writeIORef captured (Just [])
+  replicateM_ (k + 1) $ T.sendData sctx (LB.fromStrict block)
+  records <- maybe [] reverse <$> readIORef captured
+  writeIORef captured Nothing
+  _ <- forkIO $ mapM_ (SB.sendAll ss) records
+  micro attrs "T02 TLS receive of a block (cGet)" k ref $ \_ -> B.length <$> cGet tls smpBlockSize
+
+recvExactly :: S.Socket -> Int -> IO B.ByteString
+recvExactly sock = fmap B.concat . go
+  where
+    go 0 = pure []
+    go n = SB.recv sock n >>= \s -> if B.null s then pure [] else (s :) <$> go (n - B.length s)
 
 scenarioCfg :: HasTestEnv => AgentConfig
 scenarioCfg = agentCfg {tbqSize = 1024, smpCfg = defaultSMPClientConfig {defaultTransport = (testPort, transport @TLS)}}
