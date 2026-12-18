@@ -36,7 +36,7 @@ import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekElemOff)
 import GHC.Stats (RTSStats (..), getRTSStats)
 import SMPAgentClient (agentCfg, initAgentServers)
-import SMPClient (cfgMS, testPort, withSmpServerConfigOn)
+import SMPClient (cfgMS, testPort, updateCfg, withSmpServerConfigOn)
 import qualified Simplex.Messaging.Agent as A
 import Simplex.Messaging.Agent.Client (AgentClient (agentEnv, subQ))
 import Simplex.Messaging.Agent.Env.SQLite (AgentConfig (smpCfg, tbqSize), Env (store), InitialAgentServers (netCfg))
@@ -53,7 +53,7 @@ import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Parsers (parseAll)
 import qualified Simplex.Messaging.Protocol as SMP
-import Simplex.Messaging.Server.Env.STM (AStoreType (..))
+import Simplex.Messaging.Server.Env.STM (AStoreType (..), ServerConfig (msgQueueQuota), defaultMsgQueueQuota)
 import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
 import Simplex.Messaging.Transport (SMPVersion, SessionId, THandleParams (..), TLS, Transport (..), TransportPeer (..), currentClientSMPRelayVersion, smpBlockSize, supportedServerSMPRelayVRange)
 import Simplex.Messaging.Version (maxVersion)
@@ -378,7 +378,7 @@ incr v = atomically $ modifyTVar' v (+ 1)
 
 waitCount :: String -> TVar Int -> Int -> IO ()
 waitCount what v n =
-  timeout 600000000 (atomically $ readTVar v >>= \x -> unless (x >= n) retry) >>= \case
+  timeout 180000000 (atomically $ readTVar v >>= \x -> unless (x >= n) retry) >>= \case
     Just () -> pure ()
     Nothing -> readTVarIO v >>= \x -> hPutStrLn stderr ("timeout: " <> what <> " " <> show x <> " of " <> show n)
 
@@ -406,7 +406,7 @@ processEvents name c Counters {cons, msgs, rcvds, sents} rcptV =
 
 runServer :: HasTestEnv => IO ()
 runServer =
-  withSmpServerConfigOn (transport @TLS) (cfgMS (ASType SQSMemory SMSMemory)) testPort $ \_ -> do
+  withSmpServerConfigOn (transport @TLS) (updateCfg (cfgMS (ASType SQSMemory SMSMemory)) $ \sc -> sc {msgQueueQuota = defaultMsgQueueQuota}) testPort $ \_ -> do
     putStrLn "ready"
     void $ evaluate . length =<< getContents
 
