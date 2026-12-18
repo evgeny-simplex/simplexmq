@@ -572,6 +572,7 @@ test-suite simplexmq-test
       CoreTests.TSessionSubs
       CoreTests.UtilTests
       CoreTests.VersionRangeTests
+      EncodersCensus
       FileDescriptionTests
       RemoteControl
       NamesResolverServer
@@ -613,6 +614,8 @@ test-suite simplexmq-test
       apps/smp-server
       apps/xftp-server
       apps/common
+  c-sources:
+      tests/pinned_alloc.c
   default-extensions:
       StrictData
   -- add -fhpc to ghc-options to run tests with coverage

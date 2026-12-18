@@ -1,0 +1,75 @@
+name: encoders-census
+
+on:
+  push:
+    branches:
+      - ep/encoders-census*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: encoders-census-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Haskell
+        uses: simplex-chat/setup-haskell-action@v2
+        with:
+          ghc-version: 9.14.2
+          cabal-version: 3.16.1.0
+
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libffi-dev libgmp-dev libnuma-dev libssl-dev zlib1g-dev libpq-dev libsqlite3-dev jq
+
+      - name: Restore cabal store
+        uses: actions/cache@v4
+        with:
+          path: ~/.cabal/store
+          key: encoders-census-store-${{ hashFiles('cabal.project', 'simplexmq.cabal') }}
+          restore-keys: encoders-census-store-
+
+      - name: Build tests with the optimization of simplexmq.cabal
+        run: |
+          cabal update
+          cabal build --enable-tests --jobs=$(nproc) simplexmq-test
+          mkdir -p bin results
+          cp "$(cabal list-bin --enable-tests simplexmq-test | tail -n 1)" bin/simplexmq-test
+          git log -1 --format='%H %s' | tee results/commit.txt
+          jq -r '."install-plan"[] | select(."pkg-name" | IN("bytestring", "network-transport", "crypton", "ram", "aeson", "tls", "base64-bytestring", "attoparsec", "direct-sqlcipher", "sqlcipher-simple")) | "\(."pkg-name") \(."pkg-version")"' dist-newstyle/cache/plan.json | sort -u | tee results/versions.txt
+          ghc --version | tee -a results/versions.txt
+
+      - name: Micro census
+        run: |
+          mkdir -p tests/tmp
+          ENCODERS_CENSUS=micro CENSUS_K=1000 CENSUS_OUT=results/micro.jsonl CENSUS_LABEL="micro -N1 -A2G -I0" \
+            bin/simplexmq-test +RTS -N1 -A2G -I0 -T -RTS
+          jq -r '.result | [.name, .pq, .size, .result_bytes, .per_iteration.small_arrays, .per_iteration.small_filled, .per_iteration.large_pinned, .per_iteration.large_pinned_filled, .per_iteration.large_arr_words, .per_iteration.large_arr_words_filled, .alloc_bytes, .total.gcs] | @tsv' results/micro.jsonl
+
+      - name: End-to-end census
+        run: |
+          rm -rf tests/tmp
+          mkdir -p tests/tmp
+          ENCODERS_CENSUS=measured CENSUS_N=100 CENSUS_PORT_BASE=16000 CENSUS_OUT=results/windows.jsonl CENSUS_LABEL="measured -N1 -A2G -I0" \
+            timeout 3600 bin/simplexmq-test +RTS -N1 -A2G -I0 -T -RTS
+          jq -r '.result | [.name, .pq, .size, .messages, .gcs_in_window, .per_message.small_arrays, .per_message.small_filled, .per_message.small_blocks, .per_message.large_pinned, .per_message.large_pinned_filled, .per_message.large_arr_words, .per_message.large_arr_words_filled, .per_message.large_other_filled, .allocated_bytes_per_message, .seconds] | @tsv' results/windows.jsonl
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: encoders-census-${{ github.sha }}
+          path: results
+          retention-days: 14
+          if-no-files-found: warn
