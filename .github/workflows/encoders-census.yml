@@ -34,15 +34,31 @@ jobs:
           sudo apt-get install -y libffi-dev libgmp-dev libnuma-dev libssl-dev zlib1g-dev libpq-dev libsqlite3-dev jq
 
       - name: Restore cabal store
-        uses: actions/cache@v4
+        id: store
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cabal/store
+          path: |
+            ~/.cabal/store
+            dist-newstyle
           key: encoders-census-store-${{ hashFiles('cabal.project', 'simplexmq.cabal') }}
           restore-keys: encoders-census-store-
 
-      - name: Build tests with the optimization of simplexmq.cabal
+      - name: Build dependencies
         run: |
           cabal update
+          cabal build --enable-tests --jobs=$(nproc) --only-dependencies simplexmq-test
+
+      - name: Save cabal store
+        if: steps.store.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cabal/store
+            dist-newstyle
+          key: encoders-census-store-${{ hashFiles('cabal.project', 'simplexmq.cabal') }}
+
+      - name: Build tests with the optimization of simplexmq.cabal
+        run: |
           cabal build --enable-tests --jobs=$(nproc) simplexmq-test
           mkdir -p bin results
           cp "$(cabal list-bin --enable-tests simplexmq-test | tail -n 1)" bin/simplexmq-test
