@@ -139,10 +139,19 @@ notificationTests ps@(t, _) = do
         testNtfTokenChangeServers t apns
     it "should re-register token in NTInvalid status after register attempt" $
       withAPNSMockServer $ \apns ->
-        testNtfTokenReRegisterInvalid t apns
+        testNtfTokenReRegisterInvalid t apns Nothing
+    it "should re-register bad token in NTInvalid status after register attempt" $
+      withAPNSMockServer $ \apns ->
+        testNtfTokenReRegisterInvalid t apns (Just NTIRBadToken)
     it "should re-register token in NTInvalid status after checking token" $
       withAPNSMockServer $ \apns ->
         testNtfTokenReRegisterInvalidOnCheck t apns
+    it "should re-register unregistered token on register attempt" $
+      withAPNSMockServer $ \apns ->
+        testNtfTokenReRegisterStale t apns NTIRUnregistered
+    it "should re-register expired token on register attempt" $
+      withAPNSMockServer $ \apns ->
+        testNtfTokenReRegisterStale t apns NTIRExpiredToken
   describe "notification server tests" $ do
     it "should pass" $ testRunNTFServerTests t testNtfServer `shouldReturn` Right Nothing
     let srv1 :: HasTestEnv => NtfServer
@@ -504,8 +513,8 @@ testNtfTokenChangeServers t apns =
         tkn <- registerTestToken a "qwer" NMInstant apns
         checkNtfToken a tkn >>= \r -> liftIO $ r `shouldBe` NTActive
 
-testNtfTokenReRegisterInvalid :: HasTestEnv => ASrvTransport -> APNSMockServer -> IO ()
-testNtfTokenReRegisterInvalid t apns = do
+testNtfTokenReRegisterInvalid :: HasTestEnv => ASrvTransport -> APNSMockServer -> Maybe NTInvalidReason -> IO ()
+testNtfTokenReRegisterInvalid t apns r_ = do
   tkn <- withNtfServer t $ do
     withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight $ do
       tkn <- registerTestToken a "abcd" NMInstant apns
@@ -518,13 +527,13 @@ testNtfTokenReRegisterInvalid t apns = do
 
   threadDelay 250000
   st <- newNtfDbStore ntfTestDBCfg
-  Right 1 <- withDB' "test" st $ \db -> PSQL.execute db "UPDATE tokens SET status = ? WHERE status = ?" (NTInvalid Nothing, NTActive)
+  Right 1 <- withDB' "test" st $ \db -> PSQL.execute db "UPDATE tokens SET status = ? WHERE status = ?" (NTInvalid r_, NTActive)
   closeNtfDbStore st
 
   threadDelay 250000
   withNtfServer t $ do
     withAgent 1 agentCfg initAgentServers testDB $ \a -> runRight_ $ do
-      NTInvalid Nothing <- registerNtfToken a tkn NMInstant
+      registerNtfToken a tkn NMInstant >>= \r -> liftIO $ r `shouldBe` NTInvalid r_
       tkn1 <- registerTestToken a "abcd" NMInstant apns
       NTActive <- checkNtfToken a tkn1
       pure ()
@@ -553,6 +562,22 @@ testNtfTokenReRegisterInvalidOnCheck t apns = do
       tkn1 <- registerTestToken a "abcd" NMInstant apns
       NTActive <- checkNtfToken a tkn1
       pure ()
+
+testNtfTokenReRegisterStale :: HasTestEnv => ASrvTransport -> APNSMockServer -> NTInvalidReason -> IO ()
+testNtfTokenReRegisterStale t apns r = do
+  withNtfServer t $
+    withAgent 1 agentCfg initAgentServers testDB $ \a ->
+      runRight_ . void $ registerTestToken a "abcd" NMInstant apns
+
+  threadDelay 250000
+  st <- newNtfDbStore ntfTestDBCfg
+  Right 1 <- withDB' "test" st $ \db -> PSQL.execute db "UPDATE tokens SET status = ? WHERE status = ?" (NTInvalid $ Just r, NTActive)
+  closeNtfDbStore st
+
+  threadDelay 250000
+  withNtfServer t $
+    withAgent 1 agentCfg initAgentServers testDB $ \a ->
+      runRight_ . void $ registerTestToken a "abcd" NMInstant apns
 
 testRunNTFServerTests :: HasTestEnv => ASrvTransport -> NtfServer -> IO (Either ProtocolTestFailure (Maybe (Either String ServerPublicInfo)))
 testRunNTFServerTests t srv =
