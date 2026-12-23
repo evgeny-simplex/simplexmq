@@ -216,7 +216,7 @@ import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import qualified Simplex.Messaging.Crypto.ShortLink as SL
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
-import Simplex.Messaging.Notifications.Protocol (DeviceToken, NtfRegCode (NtfRegCode), NtfTknStatus (..), NtfTokenId, PNMessageData (..), pnMessagesP)
+import Simplex.Messaging.Notifications.Protocol (DeviceToken, NTInvalidReason (..), NtfRegCode (NtfRegCode), NtfTknStatus (..), NtfTokenId, PNMessageData (..), pnMessagesP)
 import Simplex.Messaging.Notifications.Types
 import Simplex.Messaging.Parsers (defaultJSON, parse)
 import Simplex.Messaging.Protocol
@@ -3007,6 +3007,8 @@ registerNtfToken' c nm suppliedDeviceToken suppliedNtfMode =
                   when (suppliedNtfMode == NMPeriodic && savedNtfMode == NMInstant) $ deleteNtfSubs c NSCSmpDelete
                   lift $ setCronInterval c nm tknId tkn
                   t tkn' (NTActive, Just NTACheck) $ pure ()
+                NTInvalid (Just NTIRUnregistered) -> registerToken tkn $> NTRegistered
+                NTInvalid (Just NTIRExpiredToken) -> registerToken tkn $> NTRegistered
                 status -> t tkn' (status, Nothing) $ pure ()
           | otherwise -> replaceToken tknId
         -- deprecated
