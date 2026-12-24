@@ -192,18 +192,19 @@ data SendInputs = SendInputs
   { siBody :: B.ByteString,
     siAgentMsg :: AP.AgentMessage,
     siAMsg :: AP.AMessage,
+    siAgentMsgB :: SizedBuilder,
     siAgentMsgStr :: B.ByteString,
     siBob :: CR.Ratchet 'C.X448,
     siMek :: CR.MsgEncryptKey 'C.X448,
-    siEncAgentMsg :: B.ByteString,
-    siEnvelope :: B.ByteString,
-    siClientMsg :: B.ByteString,
+    siEncAgentMsg :: SizedBuilder,
+    siEnvelope :: SizedBuilder,
+    siClientMsg :: SizedBuilder,
     siCbEnc :: B.ByteString,
     siClientEnvelope :: B.ByteString,
     siTForAuth :: B.ByteString,
-    siTToSend :: B.ByteString,
+    siTToSend :: SizedBuilder,
     siAuth :: C.CbAuthenticator,
-    siBatch1 :: B.ByteString
+    siBatch1 :: SizedBuilder
   }
 
 data RcvInputs = RcvInputs
@@ -217,7 +218,7 @@ data RcvInputs = RcvInputs
     riAlice :: CR.Ratchet 'C.X448,
     riRatchetJSON :: B.ByteString,
     riAgentMsgStr :: B.ByteString,
-    riAckBatch :: B.ByteString
+    riAckBatch :: SizedBuilder
   }
 
 runMicro :: HasTestEnv => IO ()
@@ -256,17 +257,18 @@ runMicro = do
           body = chatBody size
           aMsg = AP.A_MSG body
           agentMsg = AP.AgentMessage (AP.APrivHeader 1000 (C.sha256Hash "previous")) aMsg
-          agentMsgStr = smpEncode agentMsg
+          agentMsgB = smpEncode agentMsg
+          agentMsgStr = buildBytes agentMsgB
       (mek1, bob1) <- runE $ CR.rcEncryptHeader bob (Just pqEnc) v
-      enc1 <- runE $ CR.rcEncryptMsg mek1 paddedLen agentMsgStr
-      (dec1, alice1, _) <- runE $ CR.rcDecrypt g alice M.empty enc1
+      enc1 <- runE $ CR.rcEncryptMsg mek1 paddedLen agentMsgB
+      (dec1, alice1, _) <- runE $ CR.rcDecrypt g alice M.empty (buildBytes enc1)
       either (error . show) (\_ -> pure ()) dec1
       (mek2, bob2) <- runE $ CR.rcEncryptHeader bob1 (Just pqEnc) v
-      enc2 <- runE $ CR.rcEncryptMsg mek2 paddedLen agentMsgStr
-      let envelope = smpEncode (AP.AgentMsgEnvelope (maxVersion AP.supportedSMPAgentVRange) enc2)
-          clientMsg = smpEncode (SMP.ClientMessage SMP.PHEmpty envelope)
+      enc2 <- runE $ CR.rcEncryptMsg mek2 paddedLen agentMsgB
+      let envelope = smpEncode (AP.AgentMsgEnvelope (maxVersion AP.supportedSMPAgentVRange) (TailBuilder enc2))
+          clientMsg = smpEncode (SMP.ClientMessage SMP.PHEmpty (TailBuilder envelope))
       cbEnc <- either (error . show) pure $ C.cbEncrypt e2eDh cmNonce clientMsg SMP.e2eEncMessageLength
-      let clientEnvelope = smpEncode (SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion Nothing) cmNonce cbEnc)
+      let clientEnvelope = buildBytes $ smpEncode (SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion Nothing) cmNonce cbEnc)
           SMP.TransmissionForAuth {SMP.tForAuth = tForAuth, SMP.tToSend = tToSend} = SMP.encodeTransmissionForAuth ps (SMP.CorrId corrId, sndId, SMP.Cmd SMP.SSender (SMP.SEND SMP.noMsgFlags clientEnvelope))
           auth = C.cbAuthenticate srvPub sndPriv corrNonce tForAuth
           batch1 = SMP.tEncodeBatch1 True (Just (SMP.TAAuthenticator auth, Nothing), tToSend)
@@ -277,6 +279,7 @@ runMicro = do
               { siBody = body,
                 siAgentMsg = agentMsg,
                 siAMsg = aMsg,
+                siAgentMsgB = agentMsgB,
                 siAgentMsgStr = agentMsgStr,
                 siBob = bob2,
                 siMek = mek2,
@@ -307,34 +310,34 @@ runMicro = do
                 riEncRcvBody = encRcvBody,
                 riRcvBody = clientEnvelope,
                 riCbEnc = cbEnc,
-                riClientMsg = clientMsg,
-                riEncAgentMsg = enc2,
+                riClientMsg = buildBytes clientMsg,
+                riEncAgentMsg = buildBytes enc2,
                 riAlice = alice1,
                 riRatchetJSON = LB.toStrict (J.encode alice1),
                 riAgentMsgStr = agentMsgStr,
                 riAckBatch = ackBatch
               }
-      forM_ [B.length body, B.length agentMsgStr, B.length enc2, B.length envelope, B.length clientMsg, B.length cbEnc, B.length clientEnvelope, B.length tForAuth, B.length tToSend, B.length batch1, B.length block, B.length decBlock, B.length encRcvBody, B.length ackBatch] $ \n -> void (evaluate n)
+      forM_ [B.length body, B.length agentMsgStr, builderLength enc2, builderLength envelope, builderLength clientMsg, B.length cbEnc, B.length clientEnvelope, B.length tForAuth, builderLength tToSend, builderLength batch1, B.length block, B.length decBlock, B.length encRcvBody, builderLength ackBatch] $ \n -> void (evaluate n)
       let m :: forall b. String -> Int -> IORef b -> (b -> IO Int) -> IO ()
           m = micro attrs
-      m "S01 smpEncode AgentMessage (encodeAgentMsgStr)" k si $ \SendInputs {siAgentMsg} -> evaluate (B.length (smpEncode siAgentMsg))
-      m "S02 smpEncode AMessage (snd_message_bodies.agent_msg)" k si $ \SendInputs {siAMsg} -> evaluate (B.length (smpEncode siAMsg))
+      m "S01 smpEncode AgentMessage (encodeAgentMsgStr)" k si $ \SendInputs {siAgentMsg} -> evaluate (B.length (buildBytes (smpEncode siAgentMsg)))
+      m "S02 smpEncode AMessage (snd_message_bodies.agent_msg)" k si $ \SendInputs {siAMsg} -> evaluate (B.length (buildBytes (smpEncode siAMsg)))
       m "S03 sha256Hash AgentMessage (internal_hash)" k si $ \SendInputs {siAgentMsgStr} -> evaluate (B.length (C.sha256Hash siAgentMsgStr))
       m "S04 rcEncryptHeader" k si $ \SendInputs {siBob} -> runE (CR.rcEncryptHeader siBob (Just pqEnc) v) >>= \(mek, rc') -> evaluate (mek `seq` rc' `seq` B.length (CR.msgEncHeader mek))
       m "S05 Ratchet JSON (ratchets.ratchet_state)" k si $ \SendInputs {siBob} -> evaluate (B.length (LB.toStrict (J.encode siBob)))
-      m "S06 smpEncode MsgEncryptKey (snd_messages.msg_encrypt_key)" k si $ \SendInputs {siMek} -> evaluate (B.length (smpEncode siMek))
-      m "S07 pad AgentMessage (inside encryptAEAD)" k si $ \SendInputs {siAgentMsgStr} -> evaluate (bsLen (C.pad siAgentMsgStr paddedLen))
-      m "S08 rcEncryptMsg" k si $ \SendInputs {siMek, siAgentMsgStr} -> runE (CR.rcEncryptMsg siMek paddedLen siAgentMsgStr) >>= evaluate . B.length
-      m "S09 smpEncode AgentMsgEnvelope" k si $ \SendInputs {siEncAgentMsg} -> evaluate (B.length (smpEncode (AP.AgentMsgEnvelope (maxVersion AP.supportedSMPAgentVRange) siEncAgentMsg)))
-      m "S10 smpEncode ClientMessage" k si $ \SendInputs {siEnvelope} -> evaluate (B.length (smpEncode (SMP.ClientMessage SMP.PHEmpty siEnvelope)))
+      m "S06 smpEncode MsgEncryptKey (snd_messages.msg_encrypt_key)" k si $ \SendInputs {siMek} -> evaluate (B.length (buildBytes (smpEncode siMek)))
+      m "S07 pad AgentMessage (inside encryptAEAD)" k si $ \SendInputs {siAgentMsgB} -> evaluate (bsLen (C.pad siAgentMsgB paddedLen))
+      m "S08 rcEncryptMsg" k si $ \SendInputs {siMek, siAgentMsgB} -> runE (CR.rcEncryptMsg siMek paddedLen siAgentMsgB) >>= evaluate . builderLength
+      m "S09 smpEncode AgentMsgEnvelope" k si $ \SendInputs {siEncAgentMsg} -> evaluate (builderLength (smpEncode (AP.AgentMsgEnvelope (maxVersion AP.supportedSMPAgentVRange) (TailBuilder siEncAgentMsg))))
+      m "S10 smpEncode ClientMessage" k si $ \SendInputs {siEnvelope} -> evaluate (builderLength (smpEncode (SMP.ClientMessage SMP.PHEmpty (TailBuilder siEnvelope))))
       m "S11 pad ClientMessage (inside cbEncrypt)" k si $ \SendInputs {siClientMsg} -> evaluate (bsLen (C.pad siClientMsg SMP.e2eEncMessageLength))
       m "S12 cbEncrypt ClientMessage (agentCbEncrypt)" k si $ \SendInputs {siClientMsg} -> evaluate (bsLen (C.cbEncrypt e2eDh cmNonce siClientMsg SMP.e2eEncMessageLength))
-      m "S13 smpEncode ClientMsgEnvelope" k si $ \SendInputs {siCbEnc} -> evaluate (B.length (smpEncode (SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion Nothing) cmNonce siCbEnc)))
+      m "S13 smpEncode ClientMsgEnvelope" k si $ \SendInputs {siCbEnc} -> evaluate (B.length (buildBytes (smpEncode (SMP.ClientMsgEnvelope (SMP.PubHeader SMP.currentSMPClientVersion Nothing) cmNonce siCbEnc))))
       m "S14 encodeTransmissionForAuth SEND" k si $ \SendInputs {siClientEnvelope} ->
         let SMP.TransmissionForAuth {SMP.tForAuth = a, SMP.tToSend = b} = SMP.encodeTransmissionForAuth ps (SMP.CorrId corrId, sndId, SMP.Cmd SMP.SSender (SMP.SEND SMP.noMsgFlags siClientEnvelope))
-         in evaluate (B.length a + B.length b)
+         in evaluate (B.length a + builderLength b)
       m "S15 cbAuthenticate SEND" k si $ \SendInputs {siTForAuth} -> evaluate (let C.CbAuthenticator a = C.cbAuthenticate srvPub sndPriv corrNonce siTForAuth in B.length a)
-      m "S16 tEncodeBatch1 SEND" k si $ \SendInputs {siAuth, siTToSend} -> evaluate (B.length (SMP.tEncodeBatch1 True (Just (SMP.TAAuthenticator siAuth, Nothing), siTToSend)))
+      m "S16 tEncodeBatch1 SEND" k si $ \SendInputs {siAuth, siTToSend} -> evaluate (builderLength (SMP.tEncodeBatch1 True (Just (SMP.TAAuthenticator siAuth, Nothing), siTToSend)))
       m "S17 pad block (inside sbEncrypt)" k si $ \SendInputs {siBatch1} -> evaluate (bsLen (C.pad siBatch1 (smpBlockSize - 16)))
       m "S18 sbEncrypt block (tPutBlock)" k si $ \SendInputs {siBatch1} -> evaluate (bsLen (C.sbEncrypt sk blockNonce siBatch1 (smpBlockSize - 16)))
       m "R01 sbDecrypt block (tGetBlock)" k ri $ \RcvInputs {riBlock} -> evaluate (bsLen (C.sbDecrypt sk blockNonce riBlock))
@@ -350,8 +353,8 @@ runMicro = do
         Left _ -> -1
       m "R05 cbDecrypt ClientMessage (agentCbDecrypt)" k ri $ \RcvInputs {riCbEnc} -> evaluate (bsLen (C.cbDecrypt e2eDh cmNonce riCbEnc))
       m "R06 smpDecode ClientMessage and AgentMsgEnvelope" k ri $ \RcvInputs {riClientMsg} -> evaluate $ case smpDecode riClientMsg of
-        Right (SMP.ClientMessage _ b) -> case smpDecode b of
-          Right (AP.AgentMsgEnvelope _ e) -> B.length e
+        Right (SMP.ClientMessage _ (Tail b)) -> case smpDecode b of
+          Right (AP.AgentMsgEnvelope _ (Tail e)) -> B.length e
           _ -> -1
         Left _ -> -1
       m "R07 sha256Hash encrypted message (encryptedMsgHash)" k ri $ \RcvInputs {riEncAgentMsg} -> evaluate (B.length (C.sha256Hash riEncAgentMsg))
@@ -367,7 +370,7 @@ runMicro = do
       m "R13 encodeTransmissionForAuth, sign and tEncodeBatch1 ACK" k ri $ \_ ->
         let SMP.TransmissionForAuth {SMP.tForAuth = a, SMP.tToSend = b} = SMP.encodeTransmissionForAuth ps (SMP.CorrId corrId, rcvId, SMP.Cmd SMP.SRecipient (SMP.ACK msgId))
             sig = C.sign' rcvPriv a
-         in evaluate (B.length (SMP.tEncodeBatch1 True (Just (SMP.TASignature (C.ASignature C.SEd25519 sig), Nothing), b)))
+         in evaluate (builderLength (SMP.tEncodeBatch1 True (Just (SMP.TASignature (C.ASignature C.SEd25519 sig), Nothing), b)))
       m "S19 sbEncrypt ACK block (tPutBlock)" k ri $ \RcvInputs {riAckBatch} -> evaluate (bsLen (C.sbEncrypt sk blockNonce riAckBatch (smpBlockSize - 16)))
   runTlsMicro k
 
@@ -556,7 +559,7 @@ runMeasured = do
         k0 <- readTVarIO cons
         let ik = if supportPQ pq then IKUsePQ else IKLinkPQ PQSupportOff
         Right (connId, AP.CCLink cReq _) <- runExceptT $ A.createConnection c NRMInteractive 1 True True AP.SCMInvitation Nothing Nothing ik False SMP.SMSubscribe
-        peerCmd peer ("join " <> (if supportPQ pq then "on" else "off") <> " " <> strEncode cReq)
+        peerCmd peer ("join " <> (if supportPQ pq then "on" else "off") <> " " <> buildBytes (strEncode cReq))
         waitCount "measured CON" cons (k0 + 1)
         peerCmd peer ("wait-con " <> bshowInt (i + 1))
         pure connId
