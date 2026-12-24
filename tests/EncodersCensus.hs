@@ -445,14 +445,14 @@ processEvents name c Counters {cons, msgs, rcvds, sents} rcptV =
   forever $
     atomically (readTBQueue (subQ c)) >>= \case
       (_, connId, AP.AEvt AP.SAEConn ev) -> case ev of
-        AP.CONF confId _ _ _ -> void . forkIO $ runExceptT (A.allowConnection c connId confId (B.pack name)) >>= logLeft "allow"
+        AP.CONF confId _ _ _ -> void . forkIO $ runExceptT (A.allowConnectionAsync c "" connId confId (B.pack name)) >>= logLeft "allow"
         AP.CON _ -> incr cons
         AP.MSG AP.MsgMeta {AP.recipient = (msgId, _)} _ _ -> do
           rcpt <- readTVarIO rcptV
-          runExceptT (A.ackMessage c connId msgId rcpt) >>= logLeft "ack"
+          runExceptT (A.ackMessageAsync c "" connId msgId rcpt) >>= logLeft "ack"
           incr msgs
         AP.RCVD AP.MsgMeta {AP.recipient = (msgId, _)} _ -> do
-          runExceptT (A.ackMessage c connId msgId Nothing) >>= logLeft "ack receipt"
+          runExceptT (A.ackMessageAsync c "" connId msgId Nothing) >>= logLeft "ack receipt"
           incr rcvds
         AP.SENT {} -> incr sents
         AP.ERR e -> hPutStrLn stderr (name <> " ERR " <> show e)
