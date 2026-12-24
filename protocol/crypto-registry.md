@@ -60,7 +60,7 @@ Status values used below:
 | Ed448 | Approved | Server CA and online certificates (default `signAlgorithm = ED448` in [Server/CLI.hs](../src/Simplex/Messaging/Server/CLI.hs)); accepted for SMP command signatures and TLS | crypton `Crypto.PubKey.Ed448`; server key generation by the `openssl genpkey` CLI | pub 57, priv 57, sig 114; SPKI 69 |
 | X25519 | Default | Per-queue e2e and server-to-recipient `crypto_box` keys, SMP session DH, command authenticator (SMP v7+), proxy (PRXY/PFWD), notification tokens, XFTP chunk transport, XRCP hello and announcements | crypton `Crypto.PubKey.Curve25519` via `C.dh'` | pub 32, priv 32, secret 32; SPKI 44 |
 | X448 | Restricted | E2E double ratchet only: X3DH and DH ratchet (`CR.RatchetX448`, E2E v3) | crypton `Crypto.PubKey.Curve448` | pub 56, priv 56, secret 56 |
-| sntrup761 | Default | PQ KEM in double ratchet (E2E v3, agent v5+) and XRCP v1 hello | Vendored C [cbits/sntrup761.c](../cbits/sntrup761.c) via FFI; randomness from ChaChaDRG, one buffer per encapsulation and per key generation attempt ([Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings.hs)); key generation limited to 10 attempts | pk 1158, sk 1763, ct 1039, shared 32 |
+| sntrup761 | Default | PQ KEM in double ratchet (E2E v3, agent v5+) and XRCP v1 hello | libntruprime's portable code, unmodified (submodule [cbits/libntruprime](../cbits/libntruprime), folder `libntruprime-20260717`), via FFI through [cbits/sntrup761.c](../cbits/sntrup761.c); randomness from ChaChaDRG, one buffer per encapsulation and per key generation attempt ([Bindings.hs](../src/Simplex/Messaging/Crypto/SNTRUP761/Bindings.hs)); key generation limited to 10 attempts | pk 1158, sk 1763, ct 1039, shared 32 |
 | XSalsa20-Poly1305, SimpleX crypto_box | Default | SMP message bodies (server to recipient), per-queue e2e envelope, confirmations, proxy forwarding, notifications, XRCP hello, XFTP chunk transport | crypton `Crypto.Cipher.XSalsa`, `Crypto.MAC.Poly1305`; `C.cryptoBox`, `LC.cbInit` | key 32 (DH secret), nonce 24, tag 16 |
 | XSalsa20-Poly1305, SimpleX secretbox | Default | SMP transport block encryption (SMP v11+), short-link data (SMP v15+), XFTP file encryption, local file encryption ([Crypto/File.hs](../src/Simplex/Messaging/Crypto/File.hs)), XRCP session | same; `C.sbEncrypt`, `LC.sbEncryptTailTag`, `LC.sbInit` | key 32, nonce 24, tag 16 |
 | crypto_box authenticator | Default | Deniable sender command authorization with X25519 queue keys (SMP v7+, agent default `sndAuthAlg`) | `C.cbAuthenticate`, `C.cbVerify`: `crypto_box(sha512(msg))` | 80 = 64 + 16 |
@@ -70,7 +70,7 @@ Status values used below:
 | SHA-256 | Default for X.509 fingerprints, otherwise Restricted | X.509 fingerprints (`C.KeyHash`, server identity, XRCP CA, service certificate hash, SMP v16+), XFTP chunk digests, agent message hashes, `requestCode`, ratchet key dedup hash, security code `codeAD = sha256(rcAD)` | crypton; `C.sha256Hash`, `LC.sha256Hash`, `getFingerprint ... HashSHA256` | 32 |
 | SHA-512 | Restricted | XFTP file digests and file description hash, input of the crypto_box authenticator | crypton; `C.sha512Hash`, `LC.sha512Hash` | 64 |
 | SHA-512 (inside sntrup761) | Restricted | sntrup761 internal hash | [cbits/sha512.c](../cbits/sha512.c) calls OpenSSL `SHA512()` from the system `libcrypto` (`extra-libraries: crypto`) | 64 |
-| SHA3-256 | Default | Short-link key `sha3_256(fixedData)` (SMP v15+), XRCP hybrid secret, service request binding (agent v8) | crypton; `C.sha3_256`, `KEM.kemHybridSecret` | 32 |
+| SHA3-256 | Default | Short-link key `sha3_256(fixedData)` (SMP v15+), XRCP hybrid secret, service request binding (agent v8), secrets of the `/admin` page and keys of the `/report` limits of the SMP server | crypton; `C.sha3_256`, `KEM.kemHybridSecret` | 32 |
 | SHA3-384 | Restricted | Client-supplied sender ID: first 24 bytes of `sha3_384(corrId)`, computed by the agent (`prepareConnectionLink'`, `newRcvConnSrv`) and the server (`createQueue`) | crypton; `C.sha3_384` | 48, truncated to 24 |
 | Keccak-256 | Restricted | Label hash for SMP name queries (`NameQuery NQHash`), must match the on-chain registry | crypton `Keccak_256`; `labelHash` in [SimplexName.hs](../src/Simplex/Messaging/SimplexName.hs) | 32 |
 | MD5 | Legacy-only, non-security | XOR-aggregated queue ID hash `IdsHash` for service subscription reconciliation (SUBS, NSUBS, SOKS, ENDS) | crypton (`C.md5Hash`, `Protocol.queueIdHash`); SQLite UDF `simplex_xor_md5_combine` ([Agent/Store/SQLite.hs](../src/Simplex/Messaging/Agent/Store/SQLite.hs)); PostgreSQL pgcrypto `digest(..., 'md5')` in server and NTF schemas | 16 |
@@ -133,6 +133,8 @@ Other derivations:
 | Contact request code | `sha256(smpEncode (k1, k2, kem, sndId))` | `requestCode` in Agent.hs | Contact request binding |
 | Command authenticator | `crypto_box(sha512(authorized))` | `C.cbAuthenticate` | SMP v7+ |
 | Queue IDs hash | `xor` of `md5(queueId)` | `Protocol.queueIdsHash` | Service subscriptions |
+| Password and page token hash | `sha3_256(secret)` | `sameSecret` in [Server/Web/Reports.hs](../src/Simplex/Messaging/Server/Web/Reports.hs) | Constant-time comparison on the `/admin` page, not stored |
+| Report limit key | `sha3_256(salt \|\| address)` or `sha3_256(salt \|\| network)`, 32-byte random salt made at each start | `allowReport` in Server/Web/Reports.hs | Limits of reports on `/report`, in memory only |
 
 `"SimpleXSbChainInit"` and `"SimpleXSbChain"` are shared by SMP block encryption and XRCP. Their outputs are separated only by the IKM (and the salt for `sbcInit`).
 
@@ -155,7 +157,7 @@ Other derivations:
 |---|---|---|
 | crypton | 2.3.0 | Ed25519, Ed448, X25519, X448, XSalsa20, Poly1305, AES-GCM, HKDF, SHA-2, SHA-3, Keccak, MD5, ChaChaDRG, ECDSA, EC point arithmetic |
 | tls, crypton-x509, crypton-x509-store, crypton-x509-validation | 2.6.4, 1.11.0, 1.10.2, 1.11.0 | TLS, X.509, PKCS#8 |
-| [cbits/sntrup761.c](../cbits/sntrup761.c) | Copy of draft-josefsson-ntruprime-streamlined-00 ([cbits/README.md](../cbits/README.md)) | sntrup761 |
+| `cbits/libntruprime` submodule ([simplex-chat/libntruprime](https://github.com/simplex-chat/libntruprime)), folder `libntruprime-20260717` ([libntruprime](https://libntruprime.cr.yp.to)) | `bf8c0b10`: 20260717, the release tarball extracted unmodified; URL and SHA-256 in its SOURCE, verification in its README.md; portable code compiled through its folder `simplex_libntruprime`, generated from it ([cbits/README.md](../cbits/README.md)) | sntrup761 |
 | [cbits/sha512.c](../cbits/sha512.c) and system OpenSSL `libcrypto` | system | SHA-512 for sntrup761 |
 | `cbits/libbbs` submodule ([simplex-chat/libbbs](https://github.com/simplex-chat/libbbs), branch `simplex`) | `5a51a430` | BBS+ (`bbs_sha256_ciphersuite`), SHA-256, SHAKE256 |
 | `cbits/blst` submodule ([supranational/blst](https://github.com/supranational/blst)) | `db3defd0` | BLS12-381 (C and `build/assembly.S`, `-D__BLST_PORTABLE__`) |
