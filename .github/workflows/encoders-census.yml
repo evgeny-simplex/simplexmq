@@ -71,7 +71,7 @@ jobs:
           mkdir -p tests/tmp
           ENCODERS_CENSUS=micro CENSUS_K=1000 CENSUS_OUT=results/micro.jsonl CENSUS_LABEL="micro -N1 -A2G -I0" \
             bin/simplexmq-test +RTS -N1 -A2G -I0 -T -RTS
-          jq -r '.result | [.name, .pq, .size, .result_bytes, .per_iteration.small_arrays, .per_iteration.small_filled, .per_iteration.large_pinned, .per_iteration.large_pinned_filled, .per_iteration.large_arr_words, .per_iteration.large_arr_words_filled, .alloc_bytes, .total.gcs] | @tsv' results/micro.jsonl
+          jq -r '.result | [.name, .pq, .size, .result_bytes, .per_iteration.small_arrays, .per_iteration.small_filled, .per_iteration.large_pinned, .per_iteration.large_pinned_filled, .per_iteration.large_arr_words, .per_iteration.large_arr_words_filled, .alloc_bytes, .ns_per_iteration, .total.gcs] | @tsv' results/micro.jsonl
 
       - name: End-to-end census
         run: |
@@ -79,7 +79,7 @@ jobs:
           mkdir -p tests/tmp
           ENCODERS_CENSUS=measured CENSUS_N=100 CENSUS_PORT_BASE=16000 CENSUS_OUT=results/windows.jsonl CENSUS_LABEL="measured -N1 -A2G -I0" \
             timeout 3600 bin/simplexmq-test +RTS -N1 -A2G -I0 -T -RTS
-          jq -r '.result | [.name, .pq, .size, .messages, .gcs_in_window, .per_message.small_arrays, .per_message.small_filled, .per_message.small_blocks, .per_message.large_pinned, .per_message.large_pinned_filled, .per_message.large_arr_words, .per_message.large_arr_words_filled, .per_message.large_other_filled, .allocated_bytes_per_message, .seconds] | @tsv' results/windows.jsonl
+          jq -r '.result | [.name, .pq, .size, .messages, .gcs_in_window, .per_message.small_arrays, .per_message.small_filled, .per_message.small_blocks, .per_message.large_pinned, .per_message.large_pinned_filled, .per_message.large_arr_words, .per_message.large_arr_words_filled, .per_message.large_other_filled, .allocated_bytes_per_message, .max_live_bytes, .max_mem_in_use_bytes, .seconds] | @tsv' results/windows.jsonl
 
       - name: Upload results
         if: always()

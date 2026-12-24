@@ -35,6 +35,7 @@ import qualified Data.X509 as X
 import Foreign.Marshal.Alloc (mallocBytes)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekElemOff)
+import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Stats (RTSStats (..), getRTSStats)
 import qualified Network.Socket as S
 import qualified Network.Socket.ByteString as SB
@@ -160,7 +161,9 @@ micro attrs name k ref f = do
   performMajorGC
   a0 <- getAllocationCounter
   c0 <- census
+  t0 <- getMonotonicTimeNSec
   total <- loop 0 0
+  t1 <- getMonotonicTimeNSec
   c1 <- census
   a1 <- getAllocationCounter
   let v =
@@ -170,6 +173,7 @@ micro attrs name k ref f = do
             "iterations" .= k,
             "result_bytes" .= (total `div` k),
             "alloc_bytes" .= (fromIntegral (a0 - a1) / fromIntegral k :: Double),
+            "ns_per_iteration" .= (fromIntegral (t1 - t0) / fromIntegral k :: Double),
             "per_iteration" .= perUnit k c0 c1,
             "total" .= censusDelta c0 c1
           ]
@@ -593,6 +597,8 @@ runMeasured = do
               "seconds" .= (realToFrac (diffUTCTime t1 t0) :: Double),
               "gcs_in_window" .= (gcs s1 - gcs s0),
               "allocated_bytes_per_message" .= (fromIntegral (allocated_bytes s1 - allocated_bytes s0) / fromIntegral k :: Double),
+              "max_live_bytes" .= max_live_bytes s1,
+              "max_mem_in_use_bytes" .= max_mem_in_use_bytes s1,
               "per_message" .= perUnit k c0 c1,
               "total" .= censusDelta c0 c1
             ]
