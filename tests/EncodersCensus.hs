@@ -22,6 +22,7 @@ import Control.Monad
 import Control.Monad.Trans.Except (ExceptT, runExceptT)
 import Data.Aeson ((.=))
 import qualified Data.Aeson as J
+import qualified Data.ByteString.Base64.URL as U
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
 import Data.IORef
@@ -55,6 +56,7 @@ import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.Ratchet (InitialKeys (..), PQEncryption (..), PQSupport (..), data PQEncOff, data PQEncOn, data PQSupportOff, data PQSupportOn)
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import Simplex.Messaging.Encoding
+import Simplex.Messaging.Encoding.Builder (base64Url, bytes)
 import Simplex.Messaging.Encoding.String (strDecode, strEncode)
 import Simplex.Messaging.Parsers (parseAll)
 import qualified Simplex.Messaging.Protocol as SMP
@@ -112,6 +114,7 @@ perUnit n c0 c1 = J.object $ zipWith (\k d -> k .= (fromIntegral d / fromIntegra
 encodersCensusRole :: String -> IO ()
 encodersCensusRole = \case
   "micro" -> withRoleEnv 910 runMicro
+  "base64" -> withRoleEnv 914 runBase64
   "server" -> withRoleEnv 911 runServer
   "peer" -> withRoleEnv 912 runPeer
   _ -> withRoleEnv 913 runMeasured
@@ -220,6 +223,17 @@ data RcvInputs = RcvInputs
     riAgentMsgStr :: B.ByteString,
     riAckBatch :: SizedBuilder
   }
+
+runBase64 :: IO ()
+runBase64 = do
+  reps <- maybe 10 read <$> lookupEnv "CENSUS_REPS"
+  forM_ [(32, 1000000), (1024, 50000), (16384, 4000)] $ \(size, k) -> do
+    ref <- newIORef $ B.pack $ take size $ cycle ['\0' .. '\255']
+    forM_ [1 .. reps :: Int] $ \rep -> do
+      let attrs = ["size" .= size, "rep" .= rep]
+      micro attrs "base64Url into the buffer" k ref $ \s -> evaluate (B.length (buildBytes (base64Url s)))
+      micro attrs "U.encode copied into the buffer" k ref $ \s -> evaluate (B.length (buildBytes (bytes (U.encode s))))
+      micro attrs "U.encode alone" k ref $ \s -> evaluate (B.length (U.encode s))
 
 runMicro :: HasTestEnv => IO ()
 runMicro = do
@@ -600,6 +614,8 @@ runMeasured = do
               "seconds" .= (realToFrac (diffUTCTime t1 t0) :: Double),
               "gcs_in_window" .= (gcs s1 - gcs s0),
               "allocated_bytes_per_message" .= (fromIntegral (allocated_bytes s1 - allocated_bytes s0) / fromIntegral k :: Double),
+              "cpu_ns_per_message" .= (fromIntegral (cpu_ns s1 - cpu_ns s0) / fromIntegral k :: Double),
+              "mutator_cpu_ns_per_message" .= (fromIntegral (mutator_cpu_ns s1 - mutator_cpu_ns s0) / fromIntegral k :: Double),
               "max_live_bytes" .= max_live_bytes s1,
               "max_mem_in_use_bytes" .= max_mem_in_use_bytes s1,
               "per_message" .= perUnit k c0 c1,
