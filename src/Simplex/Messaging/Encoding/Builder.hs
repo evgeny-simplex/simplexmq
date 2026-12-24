@@ -42,7 +42,7 @@ import Data.Word (Word16, Word32, Word8)
 import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr (plusPtr)
 
-data SizedBuilder = SizedBuilder Int Builder
+data SizedBuilder = SizedBuilder ~Int Builder
 
 builderLength :: SizedBuilder -> Int
 builderLength (SizedBuilder n _) = n
