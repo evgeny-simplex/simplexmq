@@ -121,6 +121,7 @@ module Simplex.Messaging.Encoding.Builder
     word32,
     int64,
     fill,
+    base64Url,
     joinWith,
   )
 
@@ -321,7 +322,8 @@ Each remaining ByteString inside an encoding is a library boundary or a stored v
 - The change makes `strEncode :: a -> SizedBuilder` together with `smpEncode`: every instance of both classes writes into the builder, and a form defined through the other class composes (`strEncode = smpEncode` at 13 lines, `smpEncode` through `strEncode` at 5 lines, section "Uses").
 - It removes the concatenations of composite string forms: links, server addresses, store log lines (Server/StoreLog.hs:282), statistics (Notifications/Server/Stats.hs:243-267), and the JSON of links and keys in simplex-chat's API responses (`strToJSON`).
 - On the message path, `strEncode` encodes only an invitation's link (Agent/Protocol.hs:904), once per connection: no large object per message.
-- `strEncode` of a ByteString is `bytes . U.encode`: base64-bytestring returns a ByteString; where it is consumed alone, as in `strToJSON` of a key, `buildBytes` copies it once more than master (a small object per key in JSON, off the message path).
+- `strEncode` of a ByteString is `base64Url`, a `BoundedPrim` of the builder module that writes the base64url form, with padding, into the buffer, as base64-bytestring's `U.encode` does; a property test compares the two.
+- The first version wrote `bytes . U.encode`. The census showed its cost: the ratchet state's JSON, encoded at each sent and received message (S05, R10), copied each key's base64 form once more than master, +1 KB of small pinned memory per message without PQ and +8 KB with PQ; `base64Url` removes that copy.
 - The pull request lists the `strEncode` lines that produce bytes by file and line, after reading each; section "Uses" gives their counts by the text of each line.
 
 ### bshow
@@ -420,6 +422,7 @@ instance ByteArray Headroom where
 - The reserved bytes are not initialised (`mallocByteString`, ram Types.hs:51-55): the tag is written in the same IO action that returns the buffer.
 - `allocRet` is the only method of `ByteArray` (ram Types.hs:39-45), and every allocation of ram goes through it (Methods.hs:60-63, 85-86, 220-231, 316-317), so every `Headroom` that crypton allocates has 16 bytes of headroom.
 - Risk: crypton returns its input in place of a new output; that output has no headroom, and the tag is then concatenated, as now, with the same bytes.
+- For an empty input, `combine` returns ram's `empty` (crypton Salsa.hs:69; ram Methods.hs:85-86), a value that GHC may share between calls: `cryptoBox` writes into the buffer only for a non-empty input, and concatenates the tag otherwise.
 - A unit test checks that `XSalsa.combine` on `Headroom 0 s` returns 16 bytes of headroom, so a change of crypton within 2.3.* (simplexmq.cabal:428) that loses the saving fails the test.
 - `Eq`, `Ord` and `Monoid` instances, superclasses of `ByteArray`, compare and join the data without headroom.
 
