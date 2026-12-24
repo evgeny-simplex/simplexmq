@@ -181,7 +181,8 @@ buildBytes (SizedBuilder n b) = LB.toStrict $ toLazyByteStringWith (untrimmedStr
 - The primitives are bytestring's: `byteStringCopy`, `shortByteString`, `char8`, `word8`, `word16BE`, `word32BE`, `int64BE`, `string8` (bytestring 0.12.2.0 Data/ByteString/Builder.hs:312, 377-387, 425, 430; Builder/Internal.hs:872, 958), with their lengths.
 - `byteArray` and `fill` are `BoundedPrim`s of their exact size (`boundedPrim`, Data/ByteString/Builder/Prim/Internal.hs:236, an exposed module, bytestring.cabal:134; `primBounded`, Builder/Prim.hs:536-545): one `copyBytes` or one `fillBytes` call, without a ByteString and without a value per byte.
 - `byteArray` writes a value of a crypton or ram type in the instance of its own form or inside `lenPrefixed` and `largePrefixed`, as the auth tag, signatures and KEM fields, without `BA.convert` to a ByteString; it reads the value by `withByteArray`, the method used by `Headroom` (ram 0.22.1 Data/ByteArray/Types.hs:39-45).
-- `byteArray` and `fill` request their whole size at once (`ensureFree`, Builder/Internal.hs:820), where `byteStringCopy` copies across buffers (937-950): a driver of `toBuilder` other than `buildBytes` must give a buffer of that size, as `toLazyByteString` does (`max minSize bufSize`, 1191); the `toBuilder` sites of this plan take neither.
+- `byteArray`, `fill` and `base64Url` request their whole size at once (`ensureFree`, Builder/Internal.hs:820), where `byteStringCopy` copies across buffers (937-950): a driver of `toBuilder` other than `buildBytes` must give a buffer of that size, as `toLazyByteString` does (`max minSize bufSize`, 1191).
+- The `toBuilder` sites of the server write store logs by `hPutBuilder` (Server.hs:2415, 2523; Server/MsgStore/Postgres.hs:288), and a message body's base64url is up to about 22 KB: `hPut` replaces a handle buffer smaller than the request with one of the requested size (Builder/Internal.hs:669-672). A test runs these primitives across the buffers of `toLazyByteString`.
 - A string literal writes its characters by `string8`, without a ByteString; `string8` keeps the low 8 bits of each character, as `B.pack`. With `fromString` INLINE, bytestring's rule rewrites `string8` of a literal to `cstring`, which writes it from static memory (Builder.hs:435-441).
 - Simplex.Messaging.Encoding exports `lenPrefixed` and `largePrefixed` (section "Encoding class"); it and Simplex.Messaging.Encoding.String re-export `SizedBuilder`, `builderLength`, `buildBytes` and `toBuilder`. A module that writes primitives imports them from Simplex.Messaging.Encoding.Builder: simplex-chat compiles with `-Werror=name-shadowing` (simplex-chat.cabal:377), and its record puns bind `text`, so a re-export of `text` fails each such module.
 - `joinWith sep = mconcat . intersperse sep` joins the string forms of lists and tuples, in place of `B.intercalate` and `B.unwords`.
@@ -578,6 +579,27 @@ Measured before and after the change:
 - The windows "send", "receive", "receive with receipt" and "receive by GET" are compared with run 50212543807: large pinned objects and bytes, small pinned bytes, allocated bytes per message.
 - The strict and lazy lengths are compared on the finished change (section "Strict lengths").
 - The pull request body states the results.
+
+### Measured
+
+Census of fork runs, GHC 9.14.2, -O2, the same harness before and after (fork branches `ep/encoders-census-before`, master 9a6f7a6d9, run [51478203291](https://github.com/evgeny-simplex/simplexmq/actions/runs/51478203291); `ep/encoders-census-after-strict`, run [51482347499](https://github.com/evgeny-simplex/simplexmq/actions/runs/51482347499); `ep/encoders-census-after-lazy`, run [51478202669](https://github.com/evgeny-simplex/simplexmq/actions/runs/51478202669)).
+The harness accepts confirmations and acknowledges messages by the asynchronous agent functions, as master removed the synchronous ones (#2161), so its numbers differ from run 50212543807.
+
+Per message, 150 B, before → after:
+
+| Window | PQ | Large pinned objects | Large pinned bytes | Small pinned bytes | Allocated bytes |
+|---|---|---|---|---|---|
+| send | off | 37 → 23 | 501,856 → 276,608 | 59,893 → 56,045 | 936,019 → 709,846 |
+| send | on | 41 → 27 | 545,560 → 324,760 | 121,395 → 97,498 | 1,075,687 → 833,221 |
+| receive (subscription) | off | 27.9 → 23.9 | 308,600 → 243,835 | 87,531 → 85,988 | 1,111,188 → 1,049,795 |
+| receive (subscription) | on | 31.9 → 27.9 | 359,031 → 294,266 | 120,172 → 118,701 | 1,229,682 → 1,168,289 |
+| receive with receipt | off | 65.2 → 47.2 | 814,988 → 523,890 | 141,607 → 135,502 | 1,969,018 → 1,679,934 |
+| receive by GET (NSE) | off | 47 → 40 | 547,768 → 433,456 | 105,129 → 102,216 | 1,517,932 → 1,406,998 |
+| receive by GET (NSE) | on | 51 → 44 | 598,136 → 483,824 | 137,688 → 134,811 | 1,636,585 → 1,525,586 |
+
+- At 12,000 B, send without PQ: 44 → 27 large pinned objects.
+- Strict and lazy lengths give the same pinned objects at the same simplexmq commit 1ad8accc9 (strict: run [51478202592](https://github.com/evgeny-simplex/simplexmq/actions/runs/51478202592)); the lazy variant allocates more bytes per message (send without PQ 715,832 against 714,563) and reaches a higher `max_live_bytes` at the end of the run (12,763,112 against 10,309,824): the strict length is kept.
+- Wall times of different runs are not compared: the runs ran on different runners.
 
 ## Out of this plan
 
