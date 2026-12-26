@@ -53,7 +53,6 @@ import qualified Crypto.PubKey.ECC.Types as ECC
 import qualified Crypto.PubKey.Ed25519 as Ed25519
 import qualified Crypto.PubKey.Ed448 as Ed448
 import qualified Crypto.PubKey.RSA as RSA
-import qualified Crypto.Store.X509 as SX
 import qualified Data.ByteString as B
 import Data.Bifunctor (first)
 import Data.Default (def)
@@ -65,13 +64,13 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.X509 as X
 import Data.X509.EC (unserializePoint)
-import Data.X509.File (PEMError (..))
-import Data.X509.Validation (Fingerprint (..))
+import Data.X509.File (PEMError (..), readSignedObject)
 import qualified Data.X509.Validation as XV
 import Foreign.C.Error
 import GHC.IO.Exception (IOException, ioe_errno)
 import Network.Socket
 import qualified Network.TLS as T
+import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Transport
 import Simplex.Messaging.Transport.Shared
 import Simplex.Messaging.Util (catchAll_, labelMyThread, stateTVar', tshow, unlessM)
@@ -213,6 +212,7 @@ runTransportServerSocketState_ ss started getSocket threadLabel tlsSetupTimeout 
   labelMyThread $ "transport server for " <> threadLabel
   runTCPServerSocket ss started getSocket $ \conn -> do
     labelMyThread $ threadLabel <> "/setup"
+    setSocketOption conn NoDelay 1
     E.bracket
       (timeout tlsSetupTimeout (setupTLS conn) >>= maybe (fail "tls setup timeout") pure)
       (closeConnection . snd)
@@ -293,6 +293,7 @@ startTCPServer started host port = withSocketsDo $ resolve >>= open >>= setStart
     resolve =
       let hints = defaultHints {addrFlags = [AI_PASSIVE], addrSocketType = Stream}
        in select <$> getAddrInfo (Just hints) host (Just port)
+    select :: [AddrInfo] -> AddrInfo
     select as = fromJust $ family AF_INET6 <|> family AF_INET
       where
         family f = find ((== f) . addrFamily) as
@@ -445,12 +446,12 @@ validateClientCertificate cc = case chainIdCaCerts cc of
           | XV.UnknownCA `elem` r -> T.CertificateRejectUnknownCA
           | otherwise -> T.CertificateRejectOther (show r)
 
-loadFingerprint :: ServerCredentials -> IO Fingerprint
+loadFingerprint :: ServerCredentials -> IO C.KeyHash
 loadFingerprint ServerCredentials {caCertificateFile} = case caCertificateFile of
   Just certificateFile -> loadFileFingerprint certificateFile
   Nothing -> error "CA file must be used in protocol credentials"
 
-loadFileFingerprint :: FilePath -> IO Fingerprint
+loadFileFingerprint :: FilePath -> IO C.KeyHash
 loadFileFingerprint certificateFile = do
-  (cert : _) <- SX.readSignedObject certificateFile
-  pure $ XV.getFingerprint (cert :: X.SignedExact X.Certificate) X.HashSHA256
+  (cert : _) <- readSignedObject certificateFile
+  pure $ C.certificateFingerprint cert

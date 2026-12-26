@@ -13,9 +13,6 @@
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeOperators #-}
-#if __GLASGOW_HASKELL__ == 810
-{-# LANGUAGE UndecidableInstances #-}
-#endif
 {-# OPTIONS_GHC -fno-warn-ambiguous-fields #-}
 
 module Simplex.Messaging.Server.Env.STM
@@ -100,7 +97,6 @@ import qualified Data.Text as T
 import Data.Time.Clock (getCurrentTime)
 import Data.Time.Clock.System (SystemTime)
 import qualified Data.X509 as X
-import Data.X509.Validation (Fingerprint (..))
 import GHC.TypeLits (TypeError)
 import qualified GHC.TypeLits as TE
 import Network.Socket (ServiceName)
@@ -583,8 +579,7 @@ newEnv config@ServerConfig {smpCredentials, httpCredentials, serverStoreCfg, smp
     cred <- getCredentials "HTTPS" creds
     either exitHTTPSCredentialError pure $ checkHTTPSCredentials cred
     newReloadableCredential checkHTTPSCredentials creds cred
-  Fingerprint fp <- loadFingerprint smpCredentials
-  let serverIdentity = KeyHash fp
+  serverIdentity <- loadFingerprint smpCredentials
   serverStats <- newServerStats =<< getCurrentTime
   sockets <- newTVarIO []
   clientSeq <- newTVarIO 0

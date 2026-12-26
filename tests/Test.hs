@@ -22,6 +22,7 @@ import CoreTests.VersionRangeTests
 import FileDescriptionTests (fileDescriptionTests)
 import RSLVTests (rslvTests)
 import RemoteControl (remoteControlTests)
+import ReportsTests (reportsTests)
 import SMPNamesTests (smpNamesTests)
 import SMPProxyTests (smpProxyCapabilityTests, smpProxyTests)
 import ServerTests
@@ -47,6 +48,7 @@ import XFTPWebTests (xftpWebTests)
 import Fixtures
 import Simplex.Messaging.Agent.Store.Postgres.Migrations.App
 #else
+import AgentTests.MigrationTests (sqliteTempDirTests)
 import AgentTests.SchemaDump (schemaDumpTest)
 #endif
 
@@ -111,6 +113,7 @@ main = do
           describe "SMP server via TLS, memory message store" $ do
             describe "SMP syntax" $ serverSyntaxTests (transport @TLS)
             describe "Web credentials" webCredentialTests
+            describe "TLS key exchange" tlsKeyExchangeTests
             before (pure (transport @TLS, ASType SQSMemory SMSMemory)) serverTests
           -- xdescribe "SMP server via WebSockets" $ do
           --   describe "SMP syntax" $ serverSyntaxTests (transport @WS)
@@ -145,10 +148,14 @@ main = do
           describe "XFTP Web Client" xftpWebTests
           describe "XRCP" remoteControlTests
           describe "Web" webTests
+          describe "Abuse reports" reportsTests
         sequential $ do
           describe "Core tests" $ do
             describe "Retry interval tests" retryIntervalTests
             describe "Lock tests" lockTests
+#if !defined(dbPostgres)
+            describe "SQLite temporary directory" sqliteTempDirTests
+#endif
 #if defined(dbServerPostgres)
           describe "SMP server via TLS, postgres-only message store" $
             before (pure (transport @TLS, ASType SQSPostgres SMSPostgres)) $ describe "Timing of AUTH error" testTiming

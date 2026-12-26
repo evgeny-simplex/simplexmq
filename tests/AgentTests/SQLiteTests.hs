@@ -1,11 +1,11 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DuplicateRecordFields #-}
+{-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedLists #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -25,6 +25,8 @@ import Control.Monad.Trans.Except
 import Crypto.Random (ChaChaDRG)
 import Data.ByteArray (ScrubbedBytes)
 import Data.ByteString.Char8 (ByteString)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -50,11 +52,11 @@ import qualified Simplex.Messaging.Agent.Store.SQLite.DB as DB
 import Simplex.Messaging.Agent.Store.Shared (MigrationConfig (..), MigrationConfirmation (..))
 import qualified Simplex.Messaging.Crypto as C
 import Simplex.Messaging.Crypto.File (CryptoFile (..))
-import Simplex.Messaging.Crypto.Ratchet (pattern IKPQOn)
+import Simplex.Messaging.Crypto.Ratchet (data IKPQOn)
 import qualified Simplex.Messaging.Crypto.Ratchet as CR
 import Simplex.Messaging.Encoding (Encoding (..))
 import Simplex.Messaging.Encoding.String (StrEncoding (..))
-import Simplex.Messaging.Protocol (EntityId (..), QueueMode (..), SubscriptionMode (..), pattern VersionSMPC)
+import Simplex.Messaging.Protocol (EntityId (..), QueueMode (..), SubscriptionMode (..), data VersionSMPC)
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.Agent.Store.Entity
 import System.Random
@@ -109,6 +111,10 @@ storeTests = do
     describe "db setup" $ do
       testCompiledThreadsafe
       testForeignKeysEnabled
+      testShortByteStringField
+    describe "execSQL" $ do
+      testExecSQL
+      testExecSQLInvalidUtf8
     describe "db methods" $ do
       describe "Queue and Connection management" $ do
         describe "create Rcv connection" $ do
@@ -224,6 +230,13 @@ testCompiledThreadsafe =
 withStoreTransaction :: (DB.Connection -> IO a) -> DBStore -> IO a
 withStoreTransaction = flip withTransaction
 
+testShortByteStringField :: SpecWith DBStore
+testShortByteStringField =
+  it "should store ShortByteString as ByteString" . withStoreTransaction $ \db -> do
+    let s = "\0\1\255short" :: ByteString
+    DB.query db "SELECT ?" (Only s) `shouldReturn` [Only (SB.toShort s)]
+    DB.query db "SELECT ?" (Only $ SB.toShort s) `shouldReturn` [Only s]
+
 testForeignKeysEnabled :: SpecWith DBStore
 testForeignKeysEnabled =
   it "foreign keys should be enabled" . withStoreTransaction $ \db -> do
@@ -236,6 +249,20 @@ testForeignKeysEnabled =
           |]
     DB.execute_ db inconsistentQuery
       `shouldThrow` (\e -> SQL.sqlError e == SQL.ErrorConstraint)
+
+testExecSQL :: SpecWith DBStore
+testExecSQL =
+  it "should return column names and rows" . withStoreTransaction $ \db -> do
+    execSQL db "SELECT user_id, NULL AS n, 'текст' AS t FROM users" `shouldReturn` ["user_id|n|t", "1||текст"]
+    execSQL db "SELECT 1 AS a UNION ALL SELECT 2; SELECT 3 AS b WHERE 0; SELECT 4 AS c" `shouldReturn` ["a", "1", "2", "4"]
+    execSQL db "SELECT 1 WHERE 0" `shouldReturn` []
+    execSQL db "SELEC 1"
+      `shouldThrow` (\e -> SQL.sqlError e == SQL.ErrorError && "syntax error" `T.isInfixOf` SQL.sqlErrorDetails e)
+
+testExecSQLInvalidUtf8 :: SpecWith DBStore
+testExecSQLInvalidUtf8 =
+  it "should replace bytes that are not UTF-8 with ?" . withStoreTransaction $ \db ->
+    execSQL db "SELECT x'ff' AS b" `shouldReturn` ["b", "?"]
 
 cData1 :: ConnData
 cData1 =
@@ -576,7 +603,7 @@ hw = encodeUtf8 "Hello world!"
 ts :: UTCTime
 ts = UTCTime (fromGregorian 2021 02 24) (secondsToDiffTime 0)
 
-mkRcvMsgData :: InternalId -> InternalRcvId -> ExternalSndId -> ByteString -> MsgHash -> RcvMsgData
+mkRcvMsgData :: InternalId -> InternalRcvId -> ExternalSndId -> ShortByteString -> MsgHash -> RcvMsgData
 mkRcvMsgData internalId internalRcvId externalSndId brokerId internalHash =
   RcvMsgData
     { internalRcvId,

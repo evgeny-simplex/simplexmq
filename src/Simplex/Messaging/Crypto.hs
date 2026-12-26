@@ -142,7 +142,7 @@ module Simplex.Messaging.Crypto
     -- * NaCl crypto_box
     CbNonceI (..),
     CbNonce,
-    pattern CbNonce,
+    data CbNonce,
     CorrCbNonce,
     cbEncrypt,
     cbEncryptNoPad,
@@ -163,7 +163,7 @@ module Simplex.Messaging.Crypto
 
     -- * NaCl crypto_secretbox
     SbKey (unSbKey),
-    pattern SbKey,
+    data SbKey,
     sbEncrypt,
     sbDecrypt,
     sbKey,
@@ -180,6 +180,7 @@ module Simplex.Messaging.Crypto
     -- * pseudo-random bytes
     randomBytes,
     randomBytes',
+    randomShortBytes,
 
     -- * digests
     sha256Hash,
@@ -210,7 +211,7 @@ module Simplex.Messaging.Crypto
 
     -- * Limited size ByteStrings
     MaxLenBS,
-    pattern MaxLenBS,
+    data MaxLenBS,
     maxLenBS,
     unsafeMaxLenBS,
     appendMaxLenBS,
@@ -243,11 +244,14 @@ import Data.Bifunctor (bimap, first)
 import Data.Bits (xor)
 import Data.ByteArray (ByteArray, ByteArrayAccess)
 import qualified Data.ByteArray as BA
+import Data.ByteString (packZipWith)
 import Data.ByteString.Base64 (decode)
 import qualified Data.ByteString.Base64.URL as U
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import Data.ByteString.Lazy (fromStrict, toStrict)
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Constraint (Dict (..))
 import Data.Kind (Constraint, Type)
 import qualified Data.List.NonEmpty as L
@@ -263,7 +267,7 @@ import Simplex.Messaging.Agent.Store.DB (Binary (..), FromField (..), ToField (.
 import Simplex.Messaging.Encoding
 import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Parsers (parseAll, parseString)
-import Simplex.Messaging.Util (packZipWith, stateTVar', (<$?>))
+import Simplex.Messaging.Util (stateTVar', (<$?>))
 
 -- | Cryptographic algorithms.
 data Algorithm = Ed25519 | Ed448 | X25519 | X448
@@ -1007,7 +1011,7 @@ instance Encoding AuthTag where
 -- | Certificate fingerpint newtype.
 --
 -- Previously was used for server's public key hash in ad-hoc transport scheme, kept as is for compatibility.
-newtype KeyHash = KeyHash {unKeyHash :: ByteString} deriving (Eq, Ord, Show)
+newtype KeyHash = KeyHash {unKeyHash :: ShortByteString} deriving (Eq, Ord, Show)
 
 instance Encoding KeyHash where
   smpEncode = smpEncode . unKeyHash
@@ -1243,7 +1247,7 @@ certificateFingerprint = signedFingerprint
 {-# INLINE certificateFingerprint #-}
 
 signedFingerprint :: (ASN1Object o, Eq o, Show o) => X.SignedExact o -> KeyHash
-signedFingerprint o = KeyHash fp
+signedFingerprint o = KeyHash $ SB.toShort fp
   where
     Fingerprint fp = getFingerprint o X.HashSHA256
 
@@ -1450,6 +1454,10 @@ randomBytes' :: ByteArray a => Int -> TVar ChaChaDRG -> STM a
 randomBytes' n gVar = stateTVar' gVar $ randomBytesGenerate n
 {-# INLINE randomBytes' #-}
 
+randomShortBytes :: Int -> TVar ChaChaDRG -> STM ShortByteString
+randomShortBytes n gVar = SB.toShort <$!> randomBytes n gVar
+{-# INLINE randomShortBytes #-}
+
 reverseNonce :: CbNonceI n => n -> CbNonce
 reverseNonce = CryptoBoxNonce . B.reverse . unCbNonce
 
@@ -1510,10 +1518,10 @@ randomSbKey gVar = SecretBoxKey <$> randomBytes 32 gVar
 newtype SbChainKey = SecretBoxChainKey {unSbChainKey :: ByteString}
   deriving (Eq, Show)
 
-sbcInit :: ByteArrayAccess secret => ByteString -> secret -> (SbChainKey, SbChainKey)
+sbcInit :: ByteArrayAccess secret => ShortByteString -> secret -> (SbChainKey, SbChainKey)
 sbcInit salt secret = (SecretBoxChainKey ck1, SecretBoxChainKey ck2)
   where
-    (ck1, ck2) = B.splitAt 32 $ hkdf salt secret "SimpleXSbChainInit" 64
+    (ck1, ck2) = B.splitAt 32 $ hkdf (SB.fromShort salt) secret "SimpleXSbChainInit" 64
 
 type SbKeyNonce = (SbKey, CbNonce)
 
@@ -1530,14 +1538,14 @@ hkdf salt ikm info n =
    in H.expand prk info n
 {-# INLINE hkdf #-}
 
-xSalsa20 :: ByteArrayAccess key => key -> ByteString -> ByteString -> (ByteString, ByteString)
-xSalsa20 secret nonce msg = (rs, msg')
+xSalsa20 :: ByteArrayAccess key => key -> ByteString -> ByteString -> (Poly1305.Key, ByteString)
+xSalsa20 secret nonce msg = (CE.throwCryptoError $ Poly1305.key rs, msg')
   where
     zero = B.replicate 16 $ toEnum 0
     (iv0, iv1) = B.splitAt 8 nonce
     state0 = XSalsa.initialize 20 secret (zero `B.append` iv0)
     state1 = XSalsa.derive state0 iv1
-    (rs, state2) = XSalsa.generate state1 32
+    (rs :: ByteString, state2) = XSalsa.generate state1 32
     (msg', _) = XSalsa.combine state2 msg
 
 publicToX509 :: PublicKey a -> X.PubKey

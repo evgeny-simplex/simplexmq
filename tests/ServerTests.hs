@@ -29,6 +29,8 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString.Base64 as B64
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Foldable (foldrM, toList)
 import Data.Hashable (hash)
 import qualified Data.IntSet as IS
@@ -43,6 +45,7 @@ import Data.Type.Equality
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
 import GHC.Stack (withFrozenCallStack)
+import qualified Network.TLS as T
 import SMPClient
 import Simplex.Messaging.Client (authTransmission)
 import qualified Simplex.Messaging.Crypto as C
@@ -56,8 +59,9 @@ import Simplex.Messaging.Server.MsgStore.Types (SMSType (..), SQSType (..))
 import Simplex.Messaging.Server.QueueStore.QueueInfo (QSub (..), QSubThread (..), QueueInfo (..))
 import Simplex.Messaging.Server.Stats (PeriodStatsData (..), ServerStatsData (..))
 import Simplex.Messaging.Transport
+import Simplex.Messaging.Transport.Client (TransportClientConfig (..), defaultTransportClientConfig, runTLSTransportClient, runTransportClient)
 import Simplex.Messaging.Transport.Credentials
-import Simplex.Messaging.Transport.Server (CredentialError (..), ReloadDecision (..), ServerCredentials (..), TLSServerCredential (..), TransportServerConfig (..), acceptCredential, checkKeyPair, checkLoadedCredential, loadCredential, loadServerCredential, mkTransportServerConfig, newReloadableCredential, newSocketState, runTransportServerState_)
+import Simplex.Messaging.Transport.Server (CredentialError (..), ReloadDecision (..), ServerCredentials (..), TLSServerCredential (..), TransportServerConfig (..), acceptCredential, checkKeyPair, checkLoadedCredential, loadCredential, loadFileFingerprint, loadServerCredential, mkTransportServerConfig, newReloadableCredential, newSocketState, runTransportServerState_)
 import System.Directory (doesFileExist, removeFile)
 import qualified Network.Socket as N
 import System.IO (BufferMode (..), IOMode (..), hClose, hGetLine, hPutStrLn, hSetBuffering, withFile)
@@ -106,6 +110,7 @@ serverTests = do
     testServiceSubsTotalCountDeleted
     testServiceSubsTotalCountOperatorDeleted
     testServiceSubsTotalCountOtherServiceDeleted
+    testServiceQueuesCount
     testServiceSubSendBlock
     testServiceSubAssociatedQueue
     testServiceDowngradeConnected
@@ -188,9 +193,6 @@ signSend_ h@THandle {params} (C.APrivateAuthKey a pk) serviceKey_ (corrId, qId, 
       C.SEd25519 -> Just . TASignature . C.ASignature C.SEd25519 $ C.sign' pk t'
       C.SEd448 -> Just . TASignature . C.ASignature C.SEd448 $ C.sign' pk t'
       C.SX25519 -> (\THAuthClient {peerServerPubKey = k} -> TAAuthenticator $ C.cbAuthenticate k pk (C.unsafeCbNonce corrId) t') <$> thAuth params
-#if !MIN_VERSION_base(4,18,0)
-      _sx448 -> undefined -- ghc8107 fails to the branch excluded by types
-#endif
       where
         t' = case (serviceKey_, thAuth params >>= clientService) of
           (Just _, Just THClientService {serviceCertHash = XV.Fingerprint fp}) -> fp <> t
@@ -510,13 +512,13 @@ testDuplex =
       (bDhPub, bDhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       Resp "abcd" _ (Ids bRcv bSnd bSrvDh) <- signSendRecv bob brKey ("abcd", NoEntity, New brPub bDhPub)
       let bDec = decryptMsgV3 $ C.dh' bSrvDh bDhPriv
-      Resp "bcda" _ OK <- signSendRecv bob bsKey ("bcda", aSnd, _SEND $ "reply_id " <> B64.encode (unEntityId bSnd))
+      Resp "bcda" _ OK <- signSendRecv bob bsKey ("bcda", aSnd, _SEND $ "reply_id " <> B64.encode (SB.fromShort $ unEntityId bSnd))
       -- "reply_id ..." is ad-hoc, not a part of SMP protocol
 
       Resp "" _ (Msg mId2 msg2) <- tGet1 alice
       Resp "cdab" _ OK <- signSendRecv alice arKey ("cdab", aRcv, ACK mId2)
       Right ["reply_id", bId] <- pure $ B.words <$> aDec mId2 msg2
-      (bId, B64.encode (unEntityId bSnd)) #== "reply queue ID received from Bob"
+      (bId, B64.encode (SB.fromShort $ unEntityId bSnd)) #== "reply queue ID received from Bob"
 
       (asPub, asKey) <- atomically $ C.generateAuthKeyPair C.SEd448 g
       Resp "dabc" _ OK <- sendRecv alice ("", "dabc", bSnd, _SEND $ "key " <> strEncode asPub)
@@ -717,9 +719,9 @@ testSubPendingDelivery =
       fillers <- replicateM 4 $ (\(fId, fsId, _) -> (fId, fsId)) <$> newQueue rh
       (_, probeSId, _) <- newQueue sh
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
-      lnkId <- EntityId <$> atomically (C.randomBytes 24 g)
+      lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
       let linkData = (EncDataBytes "", EncDataBytes $ B.replicate 13000 '-')
-          qrd = QRContact $ Just (lnkId, (EntityId $ B.take 24 $ C.sha3_384 corrId, linkData))
+          qrd = QRContact $ Just (lnkId, (senderIdFromCorrId corrId, linkData))
       Resp _ NoEntity (IDS _) <- signSendRecv sh rKey (corrId, NoEntity, NEW (NewQueueReq rPub dhPub Nothing SMOnlyCreate (Just qrd) Nothing))
       let TransmissionForAuth {tToSend = lget} = encodeTransmissionForAuth params (CorrId "", lnkId, LGET)
           TransmissionForAuth {tToSend = probe} = encodeTransmissionForAuth params (CorrId "p", probeSId, _SEND "probe")
@@ -1231,6 +1233,44 @@ testServiceSubsTotalCountOtherServiceDeleted =
         serviceSubsMetric 1
       serviceSubsMetric 0
 
+testServiceQueuesCount :: SpecWith (ASrvTransport, AStoreType)
+testServiceQueuesCount =
+  it "should count the queues associated with receiving and notification services" $ \(at@(ATransport t), msType) -> do
+    g <- C.newRandom
+    creds <- genCredentials g Nothing (0, 2400) "localhost"
+    let (_, tlsCred) = tlsCredentials [creds]
+    serviceKeys@(_, servicePK) <- atomically $ C.generateKeyPair g
+    ntfServiceKeys@(_, ntfServicePK) <- atomically $ C.generateKeyPair g
+    (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    (dhPub, _ :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+    (sPub, _) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    (nPub, nKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
+    (rcvNtfPubDhKey, _ :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
+    let cpPort = testServerPort 8
+        cfg' = updateCfg (cfgMS msType) $ \cfg_ -> cfg_ {prometheusInterval = Just 1, controlPort = Just cpPort, controlPortAdminAuth = Just "admin"}
+        serviceQueuesMetrics rcv ntf = do
+          threadDelay 1500000
+          m <- B.unpack <$> B.readFile testPrometheusMetricsFile
+          (readMetric "simplex_smp_rcv_services_queues_count" m, readMetric "simplex_smp_ntf_services_queues_count" m) `shouldBe` (Just rcv, Just ntf)
+    withSmpServerConfigOn at cfg' testPort $ \_ -> do
+      (rId1, sId2) <- runSMPServiceClient t (tlsCred, serviceKeys) $ \sh -> do
+        Resp "1" NoEntity (Ids_ rId1 _ _ _) <- serviceSignSendRecv sh rKey servicePK ("1", NoEntity, New rPub dhPub)
+        Resp "2" NoEntity (Ids_ _ sId2 _ _) <- serviceSignSendRecv sh rKey servicePK ("2", NoEntity, New rPub dhPub)
+        pure (rId1, sId2)
+      runSMPClient t $ \rh -> do
+        (_, rId3, rKey3, _) <- createAndSecureQueue rh sPub
+        Resp "3" _ (NID nId _) <- signSendRecv rh rKey3 ("3", rId3, NKEY nPub rcvNtfPubDhKey)
+        testNtfServiceClient t ntfServiceKeys $ \nh -> do
+          Resp "4" _ (SOK (Just _)) <- serviceSignSendRecv nh nKey ntfServicePK ("4", nId, NSUB)
+          serviceQueuesMetrics 2 1
+        Resp "5" _ OK <- signSendRecv rh rKey ("5", rId1, DEL)
+        serviceQueuesMetrics 1 1
+        [_, deleted] <- controlPortCommands cpPort ["auth admin", "delete " <> B.unpack (strEncode sId2)]
+        deleted `shouldBe` "ok, 0 messages deleted"
+        serviceQueuesMetrics 0 1
+        Resp "6" _ OK <- signSendRecv rh rKey3 ("6", rId3, NDEL)
+        serviceQueuesMetrics 0 0
+
 testServiceSubSendBlock :: SpecWith (ASrvTransport, AStoreType)
 testServiceSubSendBlock =
   it "should deliver message sent in the same block as service SUB" $ \(at@(ATransport t), msType) -> do
@@ -1354,8 +1394,11 @@ testServiceSubsReplacesConnection =
           pure ()
 
 readServiceSubsMetric :: String -> Maybe Int
-readServiceSubsMetric content =
-  case filter ("simplex_smp_subscribtion_service_subs_total " `isPrefixOf`) (lines content) of
+readServiceSubsMetric = readMetric "simplex_smp_subscribtion_service_subs_total"
+
+readMetric :: String -> String -> Maybe Int
+readMetric name content =
+  case filter ((name <> " ") `isPrefixOf`) (lines content) of
     (line : _) -> case words line of
       [_, val, _] -> readMaybe val
       [_, val] -> readMaybe val
@@ -1516,7 +1559,7 @@ testRestoreMessages =
       pure ()
     rId <- readTVarIO recipientId
     logSize testStoreLogFile `shouldReturn` 2
-    logSize testServerStatsBackupFile `shouldReturn` 101
+    logSize testServerStatsBackupFile `shouldReturn` 102
     Right stats1 <- strDecode <$> B.readFile testServerStatsBackupFile
     checkStats stats1 [rId] 5 1
     withSmpServerConfigOn at cfg' testPort . runTest t $ \h -> do
@@ -1532,7 +1575,7 @@ testRestoreMessages =
     logSize testStoreLogFile `shouldReturn` (if compacting then 1 else 2)
     -- the last message is not removed because it was not ACK'd
     -- logSize testStoreMsgsFile `shouldReturn` 3
-    logSize testServerStatsBackupFile `shouldReturn` 101
+    logSize testServerStatsBackupFile `shouldReturn` 102
     Right stats2 <- strDecode <$> B.readFile testServerStatsBackupFile
     checkStats stats2 [rId] 5 3
 
@@ -1550,7 +1593,7 @@ testRestoreMessages =
       pure ()
     logSize testStoreLogFile `shouldReturn` (if compacting then 1 else 2)
     removeFile testStoreLogFile
-    logSize testServerStatsBackupFile `shouldReturn` 101
+    logSize testServerStatsBackupFile `shouldReturn` 102
     Right stats3 <- strDecode <$> B.readFile testServerStatsBackupFile
     checkStats stats3 [rId] 5 5
     removeFileIfExists testStoreMsgsFile
@@ -1677,6 +1720,31 @@ testPrometheusMetrics = do
     withSmpServerConfigOn at cfg' testPort $ \_ -> do
       threadDelay 1500000
       runSMPClient t $ \_ -> pure ()
+
+tlsKeyExchangeTests :: Spec
+tlsKeyExchangeTests = do
+  it "should agree X448 without HelloRetryRequest" $
+    withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ ->
+      runTransportClient defaultTransportClientConfig Nothing "localhost" testPort (Just testKeyHash) keyExchange
+        `shouldReturn` Just (Just T.X448, Just T.FullHandshake)
+  it "should agree X448 with clients and X25519 with browsers on the shared port without HelloRetryRequest" $ do
+    copyWebCredential "web"
+    withSmpServerWebConfigOn (transport @TLS) webServerCfg testPort $ \_ -> do
+      runTransportClient defaultTransportClientConfig {useSNI = False} Nothing "localhost" testPort (Just testKeyHash) keyExchange
+        `shouldReturn` Just (Just T.X448, Just T.FullHandshake)
+      fp <- loadFileFingerprint "tests/fixtures/web_ca.crt"
+      runTLSTransportClient browserParams Nothing defaultTransportClientConfig Nothing "localhost" testPort (Just fp) keyExchange
+        `shouldReturn` Just (Just T.X25519, Just T.FullHandshake)
+  it "should reject a client without a supported group" $
+    withSmpServerConfigOn (transport @TLS) cfg testPort $ \_ ->
+      runTLSTransportClient defaultSupportedParams {T.supportedGroups = [T.FFDHE2048]} Nothing defaultTransportClientConfig Nothing "localhost" testPort (Just testKeyHash) keyExchange
+        `shouldThrow` \case
+          T.HandshakeFailed (T.Error_Protocol _ T.HandshakeFailure) -> True
+          _ -> False
+  where
+    browserParams = defaultSupportedParamsHTTPS {T.supportedGroups = [T.X25519MLKEM768, T.X25519]}
+    keyExchange :: TLS 'TClient -> IO (Maybe (Maybe T.Group, Maybe T.HandshakeMode13))
+    keyExchange TLS {tlsContext} = fmap (\i -> (T.infoSupportedGroup i, T.infoTLS13HandshakeMode i)) <$> T.contextGetInformation tlsContext
 
 webCredentialTests :: Spec
 webCredentialTests = do
@@ -2239,7 +2307,7 @@ testInvQueueLinkData =
       (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
-      let sId = EntityId $ B.take 24 $ C.sha3_384 corrId
+      let sId = senderIdFromCorrId corrId
           ld = (EncDataBytes "fixed data", EncDataBytes "user data")
           qrd = QRMessaging $ Just (sId, ld)
       -- sender ID must be derived from corrId
@@ -2295,8 +2363,8 @@ testContactQueueLinkData =
       (rPub, rKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (dhPub, _dhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
-      lnkId <- EntityId <$> atomically (C.randomBytes 24 g)
-      let sId = EntityId $ B.take 24 $ C.sha3_384 corrId
+      lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
+      let sId = senderIdFromCorrId corrId
           ld = (EncDataBytes "fixed data", EncDataBytes "user data")
           qrd = QRContact $ Just (lnkId, (sId, ld))
       -- sender ID must be derived from corrId
@@ -2334,7 +2402,7 @@ testContactQueueLinkData =
       sId4 `shouldBe` sId
       ld3 `shouldBe` newLD
 
-      badLnkId <- EntityId <$> atomically (C.randomBytes 24 g)
+      badLnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
       Resp "9" _ (ERR AUTH) <- signSendRecv r rKey ("9", rId, LSET badLnkId newLD)
 
       let badLD = (EncDataBytes "changed fixed data", EncDataBytes "updated user data 2")
@@ -2355,8 +2423,8 @@ testDuplicateQueueLinkData =
       (victimPub, victimKey) <- atomically $ C.generateAuthKeyPair C.SEd25519 g
       (victimDhPub, _victimDhPriv :: C.PrivateKeyX25519) <- atomically $ C.generateKeyPair g
       C.CbNonce corrId <- atomically $ C.randomCbNonce g
-      lnkId <- EntityId <$> atomically (C.randomBytes 24 g)
-      let victimSId = EntityId $ B.take 24 $ C.sha3_384 corrId
+      lnkId <- EntityId <$> atomically (C.randomShortBytes 24 g)
+      let victimSId = senderIdFromCorrId corrId
           victimLD = (EncDataBytes "fixed data", EncDataBytes "victim user data")
           victimQRD = QRContact $ Just (lnkId, (victimSId, victimLD))
           victimReq = NEW (NewQueueReq victimPub victimDhPub Nothing SMSubscribe (Just victimQRD) Nothing)
@@ -2454,7 +2522,7 @@ serverSyntaxTests (ATransport t) = do
       it "no queue ID" $ (sampleSig, "dabc", "", cmd) >#> ("", "dabc", "", ERR $ CMD NO_AUTH)
     (>#>) ::
       (HasTestEnv, Encoding smp) =>
-      (Maybe TAuthorizations, ByteString, ByteString, smp) ->
-      (Maybe TAuthorizations, ByteString, ByteString, BrokerMsg) ->
+      (Maybe TAuthorizations, ByteString, ShortByteString, smp) ->
+      (Maybe TAuthorizations, ByteString, ShortByteString, BrokerMsg) ->
       Expectation
     command >#> response = withFrozenCallStack $ smpServerTest t command `shouldReturn` response

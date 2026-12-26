@@ -39,7 +39,6 @@ module Simplex.Messaging.Agent.Store.AgentStore
     createClientService,
     getClientServiceCredentials,
     getSubscriptionService,
-    getClientServiceServers,
     setClientServiceId,
     deleteClientService,
     deleteClientServices,
@@ -63,11 +62,11 @@ module Simplex.Messaging.Agent.Store.AgentStore
     getConn,
     getDeletedConn,
     getConns,
-    getConnSubs,
     getDeletedConns,
     getConnsData,
     lockConnForUpdate,
     setConnDeleted,
+    getConnsSetDeleted,
     setConnUserId,
     setConnAgentVersion,
     setConnPQSupport,
@@ -93,6 +92,7 @@ module Simplex.Messaging.Agent.Store.AgentStore
     setRcvQueueStatus,
     setRcvSwitchStatus,
     setRcvQueueDeleted,
+    setEndedRcvQueueDeleted,
     setRcvQueueConfirmedE2E,
     setSndQueueStatus,
     setSndSwitchStatus,
@@ -105,6 +105,11 @@ module Simplex.Messaging.Agent.Store.AgentStore
     getPrimaryRcvQueue,
     getRcvQueue,
     getDeletedRcvQueue,
+    deleteDeletedConnRcvQueue,
+    createRcvQueueCreation,
+    getRcvQueueCreation,
+    deleteRcvQueueCreation,
+    deleteRcvQueueCreationsExpired,
     setRcvQueueNtfCreds,
     -- Confirmations
     createConfirmation,
@@ -133,22 +138,25 @@ module Simplex.Messaging.Agent.Store.AgentStore
     createSndMsg,
     updateSndMsgHash,
     createSndMsgDelivery,
+    createSndMsgDeliveries,
     copyPendingSndDeliveries,
     countSndQueueDeliveries,
+    getConnInfoDelivery,
     getSndMsgViaRcpt,
     updateSndMsgRcpt,
     getPendingQueueMsg,
-    getConnectionsForDelivery,
     getAllSndQueuesForDelivery,
     updatePendingMsgRIState,
     deletePendingMsgs,
     getExpiredSndMessages,
     setMsgUserAck,
+    getRcvMsgQueue,
     getRcvMsg,
     getLastMsg,
     incMsgRcvAttempts,
     checkRcvMsgHashExists,
     getRcvMsgBrokerTs,
+    setMsgInternalTs,
     deleteMsg,
     deleteDeliveredSndMsg,
     deleteSndMsgDelivery,
@@ -174,12 +182,15 @@ module Simplex.Messaging.Agent.Store.AgentStore
     updateRatchet,
     -- Async commands
     createCommand,
-    getPendingCommandServers,
+    getSecureQueueCommandServers,
     getAllPendingCommandConns,
     getPendingServerCommand,
-    hasNonQSecureCommand,
     updateCommandServer,
+    checkCommandExists,
     deleteCommand,
+    deleteCommandFound,
+    getConnAckCommands,
+    getRcvQueueDeleteCommand,
     -- Notification device token persistence
     createNtfToken,
     getSavedNtfToken,
@@ -300,17 +311,18 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Base64.URL as U
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Either (partitionEithers)
 import Data.Functor (($>))
 import Data.Int (Int64)
-import Data.List (foldl', sortBy)
+import Data.List (sortBy)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
-import qualified Data.Set as S
 import Data.Text.Encoding (decodeLatin1, encodeUtf8)
 import Data.Time.Clock (NominalDiffTime, UTCTime, addUTCTime, getCurrentTime)
 import Data.Word (Word32)
@@ -339,7 +351,7 @@ import Simplex.Messaging.Encoding.String
 import Simplex.Messaging.Notifications.Protocol (DeviceToken (..), NtfSubscriptionId, NtfTknStatus (..), NtfTokenId, SMPQueueNtf (..))
 import Simplex.Messaging.Notifications.Types
 import Simplex.Messaging.Parsers (parseAll)
-import Simplex.Messaging.Protocol
+import Simplex.Messaging.Protocol hiding (ACK_)
 import qualified Simplex.Messaging.Protocol as SMP
 import Simplex.Messaging.Protocol.Types
 import Simplex.Messaging.SystemTime
@@ -480,23 +492,6 @@ getSubscriptionService db userId (SMPServer h p kh) =
   where
     toService (serviceId, qCnt, idsHash) = ServiceSub serviceId qCnt idsHash
 
-getClientServiceServers :: DB.Connection -> UserId -> IO [(SMPServer, ServiceSub)]
-getClientServiceServers db userId =
-  map toServerService <$>
-    DB.query
-      db
-      [sql|
-        SELECT c.host, c.port, COALESCE(c.server_key_hash, s.key_hash), c.service_id, c.service_queue_count, c.service_queue_ids_hash
-        FROM client_services c
-        JOIN servers s ON s.host = c.host AND s.port = c.port
-        WHERE c.user_id = ? AND service_id IS NOT NULL
-      |]
-      (Only userId)
-
-toServerService :: (NonEmpty TransportHost, ServiceName, C.KeyHash, ServiceId, Int64, Binary ByteString) -> (ProtocolServer 'PSMP, ServiceSub)
-toServerService (host, port, kh, serviceId, n, Binary idsHash) =
-  (SMPServer host port kh, ServiceSub serviceId n (IdsHash idsHash))
-
 setClientServiceId :: DB.Connection -> UserId -> SMPServer -> ServiceId -> IO ()
 setClientServiceId db userId (SMPServer h p kh) serviceId =
   DB.execute
@@ -557,7 +552,7 @@ updateNewConnRcv db connId rq subMode =
     (SomeConn c _) -> pure . Left . SEBadConnType "updateNewConnRcv" $ connType c
   where
     updateConn :: IO (Either StoreError RcvQueue)
-    updateConn = Right <$> addConnRcvQueue_ db connId rq subMode
+    updateConn = addConnRcvQueue_ db connId rq subMode
 
 updateNewConnSnd :: DB.Connection -> ConnId -> NewSndQueue -> IO (Either StoreError SndQueue)
 updateNewConnSnd db connId sq =
@@ -638,6 +633,11 @@ deleteConn db waitDeliveryTimeout_ connId = case waitDeliveryTimeout_ of
           DB.query db "SELECT 1 FROM connections WHERE conn_id = ? AND deleted_at_wait_delivery < ? LIMIT 1" (connId, cutoffTs)
       pure $ isJust r
 
+checkConnDeletedWaitingDelivery :: DB.Connection -> ConnId -> IO Bool
+checkConnDeletedWaitingDelivery db connId =
+  maybeFirstRow' False fromOnlyBI $
+    DB.query db "SELECT 1 FROM connections WHERE conn_id = ? AND deleted_at_wait_delivery IS NOT NULL" (Only connId)
+
 upgradeRcvConnToDuplex :: DB.Connection -> ConnId -> NewSndQueue -> IO (Either StoreError SndQueue)
 upgradeRcvConnToDuplex db connId sq =
   getConnForUpdate db connId $>>= \case
@@ -647,21 +647,22 @@ upgradeRcvConnToDuplex db connId sq =
 upgradeSndConnToDuplex :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO (Either StoreError RcvQueue)
 upgradeSndConnToDuplex db connId rq subMode =
   getConnForUpdate db connId >>= \case
-    Right (SomeConn _ SndConnection {}) -> Right <$> addConnRcvQueue_ db connId rq subMode
+    Right (SomeConn _ SndConnection {}) -> addConnRcvQueue_ db connId rq subMode
     Right (SomeConn c _) -> pure . Left . SEBadConnType "upgradeSndConnToDuplex" $ connType c
     _ -> pure $ Left SEConnNotFound
 
 addConnRcvQueue :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO (Either StoreError RcvQueue)
 addConnRcvQueue db connId rq subMode =
   getConnForUpdate db connId >>= \case
-    Right (SomeConn _ DuplexConnection {}) -> Right <$> addConnRcvQueue_ db connId rq subMode
+    Right (SomeConn _ DuplexConnection {}) -> addConnRcvQueue_ db connId rq subMode
     Right (SomeConn c _) -> pure . Left . SEBadConnType "addConnRcvQueue" $ connType c
     _ -> pure $ Left SEConnNotFound
 
-addConnRcvQueue_ :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO RcvQueue
-addConnRcvQueue_ db connId rq@RcvQueue {server} subMode = do
-  serverKeyHash_ <- createServer db server
-  insertRcvQueue_ db connId rq subMode serverKeyHash_
+addConnRcvQueue_ :: DB.Connection -> ConnId -> NewRcvQueue -> SubscriptionMode -> IO (Either StoreError RcvQueue)
+addConnRcvQueue_ db connId rq@RcvQueue {server} subMode =
+  ifM (checkConnDeletedWaitingDelivery db connId) (pure $ Left SEConnNotFound) $ do
+    serverKeyHash_ <- createServer db server
+    Right <$> insertRcvQueue_ db connId rq subMode serverKeyHash_
 
 addConnSndQueue :: DB.Connection -> ConnId -> NewSndQueue -> IO (Either StoreError SndQueue)
 addConnSndQueue db connId sq =
@@ -710,6 +711,14 @@ setRcvQueueDeleted db RcvQueue {rcvId, server = ProtocolServer {host, port}} = d
       WHERE host = ? AND port = ? AND rcv_id = ?
     |]
     (host, port, rcvId)
+
+setEndedRcvQueueDeleted :: DB.Connection -> RcvQueue -> IO Bool
+setEndedRcvQueueDeleted db RcvQueue {rcvId, server = ProtocolServer {host, port}} =
+  maybeFirstRow' False fromOnlyBI $
+    DB.query
+      db
+      "UPDATE rcv_queues SET deleted = 1 WHERE host = ? AND port = ? AND rcv_id = ? AND deleted = 0 AND switch_status = ? RETURNING 1"
+      (host, port, rcvId, RSReceivedQEND)
 
 setRcvQueueConfirmedE2E :: DB.Connection -> RcvQueue -> C.DhSecretX25519 -> VersionSMPC -> IO ()
 setRcvQueueConfirmedE2E db RcvQueue {rcvId, server = ProtocolServer {host, port}} e2eDhSecret smpClientVersion =
@@ -794,6 +803,40 @@ getDeletedRcvQueue :: DB.Connection -> ConnId -> SMPServer -> SMP.RecipientId ->
 getDeletedRcvQueue db connId (SMPServer host port _) rcvId =
   firstRow toRcvQueue SEConnNotFound $
     DB.query db (rcvQueueQuery <> " WHERE q.conn_id = ? AND q.host = ? AND q.port = ? AND q.rcv_id = ? AND q.deleted = 1") (connId, host, port, rcvId)
+
+deleteDeletedConnRcvQueue :: DB.Connection -> SMPServer -> SMP.RecipientId -> IO ()
+deleteDeletedConnRcvQueue db (SMPServer host port _) rcvId =
+  DB.execute
+    db
+    [sql|
+      DELETE FROM rcv_queues
+      WHERE host = ? AND port = ? AND rcv_id = ?
+        AND EXISTS (SELECT 1 FROM connections c WHERE c.conn_id = rcv_queues.conn_id AND (c.deleted = 1 OR c.deleted_at_wait_delivery IS NOT NULL))
+    |]
+    (host, port, rcvId)
+
+createRcvQueueCreation :: DB.Connection -> SMPServer -> RcvPublicAuthKey -> RcvPrivateAuthKey -> IO RcvQueueCreationId
+createRcvQueueCreation db (SMPServer host port _) rcvPublicKey rcvPrivateKey = do
+  createdAt <- getCurrentTime
+  fromOnly . head
+    <$> DB.query
+      db
+      "INSERT INTO rcv_queue_creations (host, port, rcv_public_key, rcv_private_key, created_at) VALUES (?,?,?,?,?) RETURNING rcv_queue_creation_id"
+      (host, port, rcvPublicKey, rcvPrivateKey, createdAt)
+
+getRcvQueueCreation :: DB.Connection -> SMPServer -> RcvPublicAuthKey -> IO (Maybe (RcvQueueCreationId, RcvPrivateAuthKey))
+getRcvQueueCreation db (SMPServer host port _) rcvPublicKey =
+  maybeFirstRow id $
+    DB.query db "SELECT rcv_queue_creation_id, rcv_private_key FROM rcv_queue_creations WHERE host = ? AND port = ? AND rcv_public_key = ?" (host, port, rcvPublicKey)
+
+deleteRcvQueueCreation :: DB.Connection -> RcvQueueCreationId -> IO ()
+deleteRcvQueueCreation db creationId =
+  DB.execute db "DELETE FROM rcv_queue_creations WHERE rcv_queue_creation_id = ?" (Only creationId)
+
+deleteRcvQueueCreationsExpired :: DB.Connection -> NominalDiffTime -> IO ()
+deleteRcvQueueCreationsExpired db ttl = do
+  cutoffTs <- addUTCTime (-ttl) <$> getCurrentTime
+  DB.execute db "DELETE FROM rcv_queue_creations WHERE created_at < ?" (Only cutoffTs)
 
 setRcvQueueNtfCreds :: DB.Connection -> RcvQueue -> Maybe ClientNtfCreds -> IO ()
 setRcvQueueNtfCreds db RcvQueue {rcvId, server = ProtocolServer {host, port}} clientNtfCreds =
@@ -1033,12 +1076,13 @@ setLastBrokerTs db connId dbQueueId brokerTs =
   DB.execute db "UPDATE rcv_queues SET last_broker_ts = ? WHERE conn_id = ? AND rcv_queue_id = ? AND (last_broker_ts IS NULL OR last_broker_ts < ?)" (brokerTs, connId, dbQueueId, brokerTs)
 
 createSndMsgBody :: DB.Connection -> AMessage -> IO Int64
-createSndMsgBody db aMessage =
-  fromOnly . head <$>
+createSndMsgBody db aMessage = do
+  Only bodyId : _ <-
     DB.query
       db
       "INSERT INTO snd_message_bodies (agent_msg) VALUES (?) RETURNING snd_message_body_id"
       (Only aMessage)
+  pure bodyId
 
 updateSndIds :: DB.Connection -> ConnId -> IO (Either StoreError (InternalId, InternalSndId, PrevSndMsgHash))
 updateSndIds db connId = runExceptT $ do
@@ -1058,6 +1102,11 @@ createSndMsgDelivery :: DB.Connection -> SndQueue -> InternalId -> IO ()
 createSndMsgDelivery db SndQueue {connId, dbQueueId} msgId =
   DB.execute db "INSERT INTO snd_message_deliveries (conn_id, snd_queue_id, internal_id) VALUES (?, ?, ?)" (connId, dbQueueId, msgId)
 
+createSndMsgDeliveries :: DB.Connection -> NonEmpty SndQueue -> InternalId -> IO ()
+createSndMsgDeliveries db sqs msgId =
+  DB.execute db ("INSERT INTO snd_message_deliveries (conn_id, snd_queue_id, internal_id) VALUES " <> mconcat (L.toList $ L.intersperse ", " $ "(?, ?, ?)" <$ sqs)) $
+    concatMap (\SndQueue {connId, dbQueueId} -> [toField connId, toField dbQueueId, toField msgId]) sqs
+
 -- copies every undelivered (failed = 0) delivery from one snd queue to another, for redundant delivery during fast rotation
 copyPendingSndDeliveries :: DB.Connection -> SndQueue -> SndQueue -> IO ()
 copyPendingSndDeliveries db SndQueue {connId, dbQueueId = fromQueueId} SndQueue {dbQueueId = toQueueId} =
@@ -1075,6 +1124,20 @@ countSndQueueDeliveries :: DB.Connection -> SndQueue -> IO Int
 countSndQueueDeliveries db SndQueue {connId, dbQueueId} =
   maybeFirstRow' 0 fromOnly $
     DB.query db "SELECT count(1) FROM snd_message_deliveries WHERE conn_id = ? AND snd_queue_id = ? AND failed = 0" (connId, dbQueueId)
+
+getConnInfoDelivery :: DB.Connection -> SndQueue -> IO (Maybe InternalId)
+getConnInfoDelivery db SndQueue {connId, dbQueueId} =
+  maybeFirstRow fromOnly $
+    DB.query
+      db
+      [sql|
+        SELECT d.internal_id
+        FROM snd_message_deliveries d
+        JOIN messages m ON m.conn_id = d.conn_id AND m.internal_id = d.internal_id
+        WHERE d.conn_id = ? AND d.snd_queue_id = ? AND d.failed = 0 AND m.msg_type = ?
+        LIMIT 1
+      |]
+      (connId, dbQueueId, AM_CONN_INFO)
 
 getSndMsgViaRcpt :: DB.Connection -> ConnId -> InternalSndId -> IO (Either StoreError SndMsg)
 getSndMsgViaRcpt db connId sndMsgId =
@@ -1101,10 +1164,6 @@ updateSndMsgRcpt db connId sndMsgId MsgReceipt {agentMsgId, msgRcptStatus} =
     "UPDATE snd_messages SET rcpt_internal_id = ?, rcpt_status = ? WHERE conn_id = ? AND internal_snd_id = ?"
     (agentMsgId, msgRcptStatus, connId, sndMsgId)
 
-getConnectionsForDelivery :: DB.Connection -> IO [ConnId]
-getConnectionsForDelivery db =
-  map fromOnly <$> DB.query_ db "SELECT DISTINCT conn_id FROM snd_message_deliveries WHERE failed = 0"
-
 getAllSndQueuesForDelivery :: DB.Connection -> IO [SndQueue]
 getAllSndQueuesForDelivery db = map toSndQueue <$> DB.query_ db (sndQueueQuery <> " " <> delivery)
   where
@@ -1127,6 +1186,7 @@ getPendingQueueMsg db connId SndQueue {dbQueueId} =
             SELECT internal_id
             FROM snd_message_deliveries d
             WHERE conn_id = ? AND snd_queue_id = ? AND failed = 0
+              AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.conn_id = d.conn_id AND c.deleted = 1)
             ORDER BY internal_id ASC
             LIMIT 1
           |]
@@ -1237,6 +1297,13 @@ setMsgUserAck db connId agentMsgId = runExceptT $ do
   liftIO $ DB.execute db "UPDATE rcv_messages SET user_ack = ? WHERE conn_id = ? AND internal_id = ?" (BI True, connId, agentMsgId)
   pure (rq, srvMsgId)
 
+getRcvMsgQueue :: DB.Connection -> ConnId -> InternalId -> IO (Either StoreError RcvQueue)
+getRcvMsgQueue db connId agentMsgId = runExceptT $ do
+  dbRcvId <-
+    ExceptT . firstRow fromOnly (SEMsgNotFound "getRcvMsgQueue") $
+      DB.query db "SELECT rcv_queue_id FROM rcv_messages WHERE conn_id = ? AND internal_id = ?" (connId, agentMsgId)
+  ExceptT $ getRcvQueueById db connId dbRcvId
+
 getRcvMsg :: DB.Connection -> ConnId -> InternalId -> IO (Either StoreError RcvMsg)
 getRcvMsg db connId agentMsgId =
   firstRow toRcvMsg (SEMsgNotFound "getRcvMsg") $
@@ -1277,9 +1344,9 @@ toRcvMsg ((agentMsgId, internalTs, brokerId, brokerTs) :. (sndMsgId, integrity, 
    in RcvMsg {internalId = InternalId agentMsgId, msgMeta, msgType, msgBody, internalHash, msgReceipt, userAck}
 
 incMsgRcvAttempts :: DB.Connection -> ConnId -> InternalId -> IO Int
-incMsgRcvAttempts db connId (InternalId msgId) =
-  fromOnly . head
-    <$> DB.query
+incMsgRcvAttempts db connId (InternalId msgId) = do
+  Only attempts : _ <-
+    DB.query
       db
       [sql|
         UPDATE rcv_messages
@@ -1288,6 +1355,7 @@ incMsgRcvAttempts db connId (InternalId msgId) =
         RETURNING receive_attempts
       |]
       (connId, msgId)
+  pure attempts
 
 checkRcvMsgHashExists :: DB.Connection -> ConnId -> ByteString -> IO Bool
 checkRcvMsgHashExists db connId hash =
@@ -1301,6 +1369,10 @@ getRcvMsgBrokerTs :: DB.Connection -> ConnId -> SMP.MsgId -> IO (Either StoreErr
 getRcvMsgBrokerTs db connId msgId =
   firstRow fromOnly (SEMsgNotFound "getRcvMsgBrokerTs") $
     DB.query db "SELECT broker_ts FROM rcv_messages WHERE conn_id = ? AND broker_id = ?" (connId, msgId)
+
+setMsgInternalTs :: DB.Connection -> ConnId -> InternalId -> UTCTime -> IO ()
+setMsgInternalTs db connId msgId internalTs =
+  DB.execute db "UPDATE messages SET internal_ts = ? WHERE conn_id = ? AND internal_id = ?" (internalTs, connId, msgId)
 
 deleteMsg :: DB.Connection -> ConnId -> InternalId -> IO ()
 deleteMsg db connId msgId =
@@ -1325,10 +1397,17 @@ deleteDeliveredSndMsg db connId msgId = do
 
 deleteSndMsgDelivery :: DB.Connection -> ConnId -> SndQueue -> InternalId -> Bool -> IO ()
 deleteSndMsgDelivery db connId SndQueue {dbQueueId} msgId keepForReceipt = do
+#if defined(dbPostgres)
+  DB.execute
+    db
+    "DELETE FROM snd_message_deliveries WHERE conn_id = ? AND snd_queue_id = ? AND internal_id = ? AND EXISTS (SELECT 1 FROM connections WHERE conn_id = ? FOR UPDATE)"
+    (connId, dbQueueId, msgId, connId)
+#else
   DB.execute
     db
     "DELETE FROM snd_message_deliveries WHERE conn_id = ? AND snd_queue_id = ? AND internal_id = ?"
     (connId, dbQueueId, msgId)
+#endif
   getRcptAndBodyId >>= mapM_ deleteMsgAndBody
   where
     getRcptAndBodyId :: IO (Maybe (Maybe MsgReceiptStatus, Maybe Int64))
@@ -1660,7 +1739,9 @@ createCommand db corrId connId srv_ cmd = runExceptT $ do
       Nothing -> pure (Nothing, Nothing, Nothing)
 
 insertedRowId :: DB.Connection -> IO Int64
-insertedRowId db = fromOnly . head <$> DB.query_ db q
+insertedRowId db = do
+  Only rowId : _ <- DB.query_ db q
+  pure rowId
   where
 #if defined(dbPostgres)
     q = "SELECT lastval()"
@@ -1668,41 +1749,35 @@ insertedRowId db = fromOnly . head <$> DB.query_ db q
     q = "SELECT last_insert_rowid()"
 #endif
 
-getPendingCommandServers :: DB.Connection -> [ConnId] -> IO [(ConnId, NonEmpty (Maybe SMPServer))]
-getPendingCommandServers db connIds =
-  -- TODO review whether this can break if, e.g., the server has another key hash.
-  mapMaybe connServers . groupOn' rowConnId
-    <$> DB.query_
+getSecureQueueCommandServers :: DB.Connection -> ConnId -> IO [Maybe SMPServer]
+getSecureQueueCommandServers db connId =
+  map toServer
+    <$> DB.query
       db
       [sql|
-        SELECT DISTINCT c.conn_id, c.host, c.port, COALESCE(c.server_key_hash, s.key_hash)
+        SELECT DISTINCT c.host, c.port, COALESCE(c.server_key_hash, s.key_hash)
         FROM commands c
         LEFT JOIN servers s ON s.host = c.host AND s.port = c.port
-        ORDER BY c.conn_id
+        WHERE c.conn_id = ? AND c.command_tag IN (?,?)
       |]
+      (connId, AInternalCommandTag ICQSecure_, AInternalCommandTag ICQSndSecure_)
   where
-    rowConnId (Only connId :. _) = connId
-    connServers rs =
-      let connId = rowConnId $ L.head rs
-          srvs = L.map (\(_ :. r) -> smpServer r) rs
-       in if connId `S.member` conns then Just (connId, srvs) else Nothing
-    smpServer (host, port, keyHash) = SMPServer <$> host <*> port <*> keyHash
-    conns = S.fromList connIds
+    toServer (host, port, keyHash) = SMPServer <$> host <*> port <*> keyHash
 
-getAllPendingCommandConns :: DB.Connection -> IO [(ConnId, Maybe SMPServer)]
+getAllPendingCommandConns :: DB.Connection -> IO [(UserId, ConnId, Maybe SMPServer)]
 getAllPendingCommandConns db =
   map toResult
     <$> DB.query_
       db
       [sql|
-        SELECT DISTINCT c.conn_id, c.host, c.port, COALESCE(c.server_key_hash, s.key_hash)
+        SELECT DISTINCT cs.user_id, c.conn_id, c.host, c.port, COALESCE(c.server_key_hash, s.key_hash)
         FROM commands c
         JOIN connections cs ON c.conn_id = cs.conn_id
         LEFT JOIN servers s ON s.host = c.host AND s.port = c.port
         WHERE cs.deleted = 0
       |]
   where
-    toResult (connId, host, port, keyHash) = (connId, SMPServer <$> host <*> port <*> keyHash)
+    toResult (userId, connId, host, port, keyHash) = (userId, connId, SMPServer <$> host <*> port <*> keyHash)
 
 getPendingServerCommand :: DB.Connection -> ConnId -> Maybe SMPServer -> IO (Either StoreError (Maybe PendingCommand))
 getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getCommand markCommandFailed
@@ -1716,7 +1791,7 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
             [sql|
               SELECT command_id FROM commands
               WHERE conn_id = ? AND host IS NULL AND port IS NULL AND failed = 0
-              ORDER BY created_at ASC, command_id ASC
+              ORDER BY command_id ASC
               LIMIT 1
             |]
             (Only connId)
@@ -1724,12 +1799,15 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
           DB.query
             db
             [sql|
-              SELECT command_id FROM commands
-              WHERE conn_id = ? AND host = ? AND port = ? AND failed = 0
-              ORDER BY created_at ASC, command_id ASC
+              SELECT c.command_id FROM commands c
+              JOIN connections cs ON cs.conn_id = c.conn_id
+              WHERE c.conn_id = ? AND c.host = ? AND c.port = ? AND c.failed = 0
+                AND cs.deleted = 0
+                AND NOT (c.command_tag IN (?,?) AND cs.ratchet_sync_state IN (?,?,?))
+              ORDER BY c.command_id ASC
               LIMIT 1
             |]
-            (connId, host, port)
+            ((connId, host, port, AInternalCommandTag ICQSecure_, AInternalCommandTag ICQSndSecure_) :. sendProhibitedSyncStates)
     getCommand :: Int64 -> IO (Either StoreError PendingCommand)
     getCommand cmdId =
       firstRow pendingCommand err $
@@ -1747,18 +1825,6 @@ getPendingServerCommand db connId srv_ = getWorkItem "command" getCmdId getComma
         pendingCommand (corrId, userId, command, createdAt) = PendingCommand {cmdId, corrId, userId, connId, command, createdAt}
     markCommandFailed cmdId = DB.execute db "UPDATE commands SET failed = 1 WHERE command_id = ?" (Only cmdId)
 
-hasNonQSecureCommand :: DB.Connection -> ConnId -> SMPServer -> IO Bool
-hasNonQSecureCommand db connId (SMPServer host port _) =
-  maybeFirstRow' False fromOnlyBI $
-    DB.query
-      db
-      [sql|
-        SELECT 1 FROM commands
-        WHERE conn_id = ? AND host = ? AND port = ? AND failed = 0 AND command_tag NOT IN (?,?)
-        LIMIT 1
-      |]
-      (connId, host, port, AInternalCommandTag ICQSecure_, AInternalCommandTag ICQSndSecure_)
-
 updateCommandServer :: DB.Connection -> AsyncCmdId -> SMPServer -> IO (Either StoreError ())
 updateCommandServer db cmdId srv@(SMPServer host port _) = runExceptT $ do
   serverKeyHash_ <- ExceptT $ getServerKeyHash_ db srv
@@ -1772,9 +1838,43 @@ updateCommandServer db cmdId srv@(SMPServer host port _) = runExceptT $ do
       |]
       (host, port, serverKeyHash_, cmdId)
 
+checkCommandExists :: DB.Connection -> AsyncCmdId -> IO Bool
+checkCommandExists db cmdId =
+  maybeFirstRow' False fromOnlyBI $ DB.query db "SELECT 1 FROM commands WHERE command_id = ?" (Only cmdId)
+
 deleteCommand :: DB.Connection -> AsyncCmdId -> IO ()
 deleteCommand db cmdId =
   DB.execute db "DELETE FROM commands WHERE command_id = ?" (Only cmdId)
+
+deleteCommandFound :: DB.Connection -> AsyncCmdId -> IO Bool
+deleteCommandFound db cmdId =
+  maybeFirstRow' False fromOnlyBI $ DB.query db "DELETE FROM commands WHERE command_id = ? RETURNING 1" (Only cmdId)
+
+getConnAckCommands :: DB.Connection -> ConnId -> IO [(AsyncCmdId, ACorrId, AgentCommand)]
+getConnAckCommands db connId =
+  DB.query
+    db
+    [sql|
+      SELECT command_id, corr_id, command
+      FROM commands
+      WHERE conn_id = ? AND command_tag IN (?,?,?) AND failed = 0
+      ORDER BY command_id
+    |]
+    (connId, AClientCommandTag ACK_, AInternalCommandTag ICAck_, AInternalCommandTag ICAckDel_)
+
+getRcvQueueDeleteCommand :: DB.Connection -> SMPServer -> SMP.RecipientId -> IO (Maybe (ConnId, AsyncCmdId))
+getRcvQueueDeleteCommand db (SMPServer host port _) rcvId =
+  (\cmds -> listToMaybe [(connId, cmdId) | (connId, cmdId, AInternalCommand (ICDeleteRcvQueue rId)) <- cmds, rId == rcvId])
+    <$> DB.query
+      db
+      [sql|
+        SELECT c.conn_id, c.command_id, c.command
+        FROM rcv_queues q
+        JOIN commands c ON c.conn_id = q.conn_id
+        WHERE q.host = ? AND q.port = ? AND q.rcv_id = ? AND c.command_tag = ? AND c.failed = 0
+        ORDER BY c.command_id
+      |]
+      (host, port, rcvId, AInternalCommandTag ICDeleteRcvQueue_)
 
 createNtfToken :: DB.Connection -> NtfToken -> IO ()
 createNtfToken db NtfToken {deviceToken = DeviceToken provider token, ntfServer = srv@ProtocolServer {host, port}, ntfTokenId, ntfPubKey, ntfPrivKey, ntfDhKeys = (ntfDhPubKey, ntfDhPrivKey), ntfDhSecret, ntfTknStatus, ntfTknAction, ntfMode} = do
@@ -2243,7 +2343,7 @@ instance (E.Typeable c, ConnectionModeI c) => FromField (ConnectionRequestUri c)
 
 instance ToField RatchetKeyId where toField (RatchetKeyId s) = toField $ Binary s
 
-instance FromField RatchetKeyId where fromField = blobFieldDecoder $ Right . RatchetKeyId
+deriving newtype instance FromField RatchetKeyId
 
 instance ToField ContactRequest where
   toField = toField . Binary . \case
@@ -2673,12 +2773,8 @@ getDeletedConns = getAnyConns True
 
 #if defined(dbPostgres)
 getAnyConns :: Bool -> DB.Connection -> [ConnId] -> IO [Either StoreError (SomeConn)]
-getAnyConns = getAnyConns_ getRcvQueuesByConnIds_ getSndQueuesByConnIds_
+getAnyConns = getAnyConns_ getRcvQueuesWithDeletedByConnIds_ getSndQueuesByConnIds_
 {-# INLINE getAnyConns #-}
-
-getConnSubs :: DB.Connection -> [ConnId] -> IO [Either StoreError SomeConnSub]
-getConnSubs = getAnyConns_ getRcvQueueSubsByConnIds_ getSndQueuesByConnIds_ False
-{-# INLINE getConnSubs #-}
 
 getAnyConns_ ::
   forall rq sq.
@@ -2702,17 +2798,13 @@ getAnyConns_ getRQs getSQs deleted' db connIds = do
         _ -> Left SEConnNotFound
       Nothing -> Left SEConnNotFound
 
-getRcvQueuesByConnIds_ :: DB.Connection -> [ConnId] -> IO (Map ConnId (NonEmpty RcvQueue))
-getRcvQueuesByConnIds_ db connIds' =
-  toQueueMap toRcvQueue <$> DB.query db (rcvQueueQuery <> " WHERE q.conn_id IN ? AND q.deleted = 0") (Only (In connIds'))
+getRcvQueuesWithDeletedByConnIds_ :: DB.Connection -> [ConnId] -> IO (Map ConnId (NonEmpty RcvQueue))
+getRcvQueuesWithDeletedByConnIds_ db connIds' =
+  toQueueMap toRcvQueue <$> DB.query db (rcvQueueQuery <> " WHERE q.conn_id IN ?") (Only (In connIds'))
 
 getSndQueuesByConnIds_ :: DB.Connection -> [ConnId] -> IO (Map ConnId (NonEmpty SndQueue))
 getSndQueuesByConnIds_ db connIds' =
   toQueueMap toSndQueue <$> DB.query db (sndQueueQuery <> " WHERE q.conn_id IN ?") (Only (In connIds'))
-
-getRcvQueueSubsByConnIds_ :: DB.Connection -> [ConnId] -> IO (Map ConnId (NonEmpty RcvQueueSub))
-getRcvQueueSubsByConnIds_ db connIds' =
-  toQueueMap toRcvQueueSub <$> DB.query db (rcvQueueSubQuery <> " WHERE q.conn_id IN ? AND q.deleted = 0") (Only (In connIds'))
 
 toQueueMap :: SMPQueueRec q => (a -> q) -> [a] -> Map ConnId (NonEmpty q)
 toQueueMap toQueue =
@@ -2738,18 +2830,19 @@ getConnsData_ deleted' db connIds =
 
 #else
 getAnyConns :: Bool -> DB.Connection -> [ConnId] -> IO [Either StoreError SomeConn]
-getAnyConns = getAnyConns_ getRcvQueuesByConnId_ getSndQueuesByConnId_
+getAnyConns = getAnyConns_ getRcvQueuesWithDeletedByConnId_ getSndQueuesByConnId_
 {-# INLINE getAnyConns #-}
-
-getConnSubs :: DB.Connection -> [ConnId] -> IO [Either StoreError SomeConnSub]
-getConnSubs = getAnyConns_ getRcvQueueSubsByConnId_ getSndQueuesByConnId_ False
-{-# INLINE getConnSubs #-}
 
 getAnyConns_ ::
   (DB.Connection -> ConnId -> IO (Maybe (NonEmpty rq))) ->
   (DB.Connection -> ConnId -> IO (Maybe (NonEmpty sq))) ->
   (Bool -> DB.Connection -> [ConnId] -> IO [Either StoreError (SomeConn' rq sq)])
 getAnyConns_ getRQs getSQs deleted' db connIds = forM connIds $ E.handle handleDBError . getAnyConn_ getRQs getSQs deleted' False db
+
+getRcvQueuesWithDeletedByConnId_ :: DB.Connection -> ConnId -> IO (Maybe (NonEmpty RcvQueue))
+getRcvQueuesWithDeletedByConnId_ db connId =
+  L.nonEmpty . sortBy primaryFirst . map toRcvQueue
+    <$> DB.query db (rcvQueueQuery <> " WHERE q.conn_id = ?") (Only connId)
 
 getConnsData :: DB.Connection -> [ConnId] -> IO [Either StoreError (Maybe (ConnData, ConnectionMode))]
 getConnsData db connIds = forM connIds $ E.handle handleDBError . fmap Right . getConnData False False db
@@ -2769,15 +2862,11 @@ getConnData deleted' forUpdate db connId' =
           FROM connections
           WHERE conn_id = ? AND deleted = ?
         |]
-          <> (if forUpdate then forUpdateClause else "")
+#if defined(dbPostgres)
+          <> (if forUpdate then " FOR UPDATE" else "")
+#endif
       )
       (connId', BI deleted')
-  where
-    forUpdateClause =
-      " AND deleted_at_wait_delivery IS NULL"
-#if defined(dbPostgres)
-        <> " FOR UPDATE"
-#endif
 
 lockConnForUpdate :: DB.Connection -> ConnId -> IO ()
 lockConnForUpdate db connId = do
@@ -2797,6 +2886,15 @@ setConnDeleted db waitDelivery connId
       DB.execute db "UPDATE connections SET deleted_at_wait_delivery = ? WHERE conn_id = ?" (currentTs, connId)
   | otherwise =
       DB.execute db "UPDATE connections SET deleted = ? WHERE conn_id = ?" (BI True, connId)
+
+getConnsSetDeleted :: Bool -> DB.Connection -> [ConnId] -> IO [Either StoreError SomeConn]
+getConnsSetDeleted waitDelivery db connIds = do
+#if defined(dbPostgres)
+  _ :: [Only Int] <- DB.query db "SELECT 1 FROM connections WHERE conn_id IN ? FOR NO KEY UPDATE" (Only (In connIds))
+#endif
+  conns <- getConns db connIds
+  forM_ [connId | (connId, Right _) <- zip connIds conns] $ setConnDeleted db waitDelivery
+  pure conns
 
 setConnUserId :: DB.Connection -> UserId -> ConnId -> UserId -> IO ()
 setConnUserId db oldUserId connId newUserId =
@@ -2931,22 +3029,6 @@ toRcvQueue
       enableNtfs = maybe True unBI enableNtfs_
    in RcvQueue {userId, connId, server, rcvId, rcvPrivateKey, rcvDhSecret, e2ePrivKey, e2eDhSecret, sndId, queueMode, shortLink, rcvServiceAssoc, status, enableNtfs, clientNoticeId, dbQueueId, primary, dbReplaceQueueId, rcvSwchStatus, smpClientVersion, clientNtfCreds, deleteErrors}
 
--- | returns all connection queue credentials, the first queue is the primary one
-getRcvQueueSubsByConnId_ :: DB.Connection -> ConnId -> IO (Maybe (NonEmpty RcvQueueSub))
-getRcvQueueSubsByConnId_ db connId =
-  L.nonEmpty . sortBy primaryFirst . map toRcvQueueSub
-    <$> DB.query db (rcvQueueSubQuery <> " WHERE q.conn_id = ? AND q.deleted = 0") (Only connId)
-
-rcvQueueSubQuery :: Query
-rcvQueueSubQuery =
-  [sql|
-    SELECT q.host, q.port, COALESCE(q.server_key_hash, s.key_hash), c.user_id, q.conn_id, q.rcv_id, q.rcv_private_key, q.status, c.enable_ntfs, q.client_notice_id,
-      q.rcv_queue_id, q.rcv_primary, q.replace_rcv_queue_id
-    FROM rcv_queues q
-    JOIN servers s ON q.host = s.host AND q.port = s.port
-    JOIN connections c ON q.conn_id = c.conn_id
-  |]
-
 serverRcvQueueSubQuery :: Query
 serverRcvQueueSubQuery =
   [sql|
@@ -2958,9 +3040,6 @@ serverRcvQueueSubQuery =
   |]
 
 type RcvQueueSubRow = (UserId, ConnId, SMP.RecipientId, SMP.RcvPrivateAuthKey) :. (QueueStatus, Maybe BoolInt, Maybe NoticeId, Int64, BoolInt, Maybe Int64)
-
-toRcvQueueSub :: (NonEmpty TransportHost, ServiceName, C.KeyHash) :. RcvQueueSubRow -> RcvQueueSub
-toRcvQueueSub ((host, port, keyHash) :. r) = toServerRcvQueueSub (SMPServer host port keyHash) r
 
 toServerRcvQueueSub :: SMPServer -> RcvQueueSubRow -> RcvQueueSub
 toServerRcvQueueSub server ((userId, connId, rcvId, rcvPrivateKey) :. (status, enableNtfs_, clientNoticeId, dbQueueId, BI primary, dbReplaceQueueId)) =
@@ -3157,13 +3236,13 @@ updateSndMsgHash db connId internalSndId internalHash =
     (Binary internalHash, connId, internalSndId)
 
 -- create record with a random ID
-createWithRandomId :: DB.Connection -> TVar ChaChaDRG -> (ByteString -> IO ()) -> IO (Either StoreError ByteString)
+createWithRandomId :: DB.Connection -> TVar ChaChaDRG -> (ShortByteString -> IO ()) -> IO (Either StoreError ShortByteString)
 createWithRandomId db gVar create = fst <$$> createWithRandomId' db gVar create
 
-createWithRandomId' :: forall a. DB.Connection -> TVar ChaChaDRG -> (ByteString -> IO a) -> IO (Either StoreError (ByteString, a))
+createWithRandomId' :: forall a. DB.Connection -> TVar ChaChaDRG -> (ShortByteString -> IO a) -> IO (Either StoreError (ShortByteString, a))
 createWithRandomId' db gVar create = tryCreate 3
   where
-    tryCreate :: Int -> IO (Either StoreError (ByteString, a))
+    tryCreate :: Int -> IO (Either StoreError (ShortByteString, a))
     tryCreate 0 = pure $ Left SEUniqueID
     tryCreate n = do
       id' <- randomId gVar 12
@@ -3180,8 +3259,8 @@ createWithRandomId' db gVar create = tryCreate 3
       | otherwise = pure . Left . SEInternal $ bshow e
 #endif
 
-randomId :: TVar ChaChaDRG -> Int -> IO ByteString
-randomId gVar n = atomically $ U.encode <$> C.randomBytes n gVar
+randomId :: TVar ChaChaDRG -> Int -> IO ShortByteString
+randomId gVar n = atomically $ SB.toShort . U.encode <$> C.randomBytes n gVar
 
 ntfSubAndSMPAction :: NtfSubAction -> (Maybe NtfSubNTFAction, Maybe NtfSubSMPAction)
 ntfSubAndSMPAction (NSANtf action) = (Just action, Nothing)

@@ -30,9 +30,16 @@
 --
 -- See https://github.com/simplex-chat/simplexmq/blob/master/protocol/simplex-messaging.md
 module Simplex.Messaging.Server
-  ( runSMPServer,
-    runSMPServerBlocking,
+  ( runSMPServerBlocking,
+    runSMPServerEnv,
     controlPortAuth,
+    BlockQueueError (..),
+    blockSenderQueue,
+    blockStoreQueue,
+    blocksLeftToday,
+    unblockSenderQueue,
+    unblockStoreQueue,
+    isContactQueue,
     disconnectTransport,
     verifyCmdAuthorization,
     dummyVerifyCmd,
@@ -54,11 +61,13 @@ import Control.Monad.STM (retry)
 import Crypto.Random (ChaChaDRG)
 import Data.Bifunctor (first, second)
 import qualified Data.Aeson as J
-import Data.ByteString.Base64 (encode)
+import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Builder as BLD
 import Data.ByteString.Char8 (ByteString)
 import qualified Data.ByteString.Char8 as B
 import qualified Data.ByteString.Lazy.Char8 as LB
+import Data.ByteString.Short (ShortByteString)
+import qualified Data.ByteString.Short as SB
 import Data.Constraint (Dict (..))
 import Data.Dynamic (toDyn)
 import Data.Either (fromRight, isRight, partitionEithers)
@@ -69,7 +78,7 @@ import Data.IORef
 import Data.Int (Int64)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
-import Data.List (foldl', intercalate)
+import Data.List (intercalate, sort)
 import Data.List.NonEmpty (NonEmpty (..), (<|))
 import qualified Data.List.NonEmpty as L
 import Data.Map.Strict (Map)
@@ -88,7 +97,9 @@ import Data.Type.Equality
 import Data.Typeable (cast)
 import qualified Data.X509 as X
 import qualified Data.X509.Validation as XV
+import GHC.Conc (listThreads, threadStatus)
 import GHC.Conc.Signal
+import GHC.Conc.Sync (threadLabel)
 import GHC.IORef (atomicSwapIORef)
 import GHC.Stats (getRTSStats)
 import GHC.TypeLits (KnownNat)
@@ -136,30 +147,19 @@ import UnliftIO.Exception
 import UnliftIO.IO
 import UnliftIO.STM
 
-#if MIN_VERSION_base(4,18,0)
-import Data.List (sort)
-import GHC.Conc (listThreads, threadStatus)
-import GHC.Conc.Sync (threadLabel)
-#endif
-
 #if defined(dbServerPostgres)
 import Simplex.Messaging.Server.MsgStore.Postgres (getDbMessageStats)
 #endif
-
--- | Runs an SMP server using passed configuration.
---
--- See a full server here: https://github.com/simplex-chat/simplexmq/blob/master/apps/smp-server/Main.hs
-runSMPServer :: MsgStoreClass s => ServerConfig s -> Maybe AttachHTTP -> IO ()
-runSMPServer cfg attachHTTP_ = do
-  started <- newEmptyTMVarIO
-  runSMPServerBlocking started cfg attachHTTP_
 
 -- | Runs an SMP server using passed configuration with signalling.
 --
 -- This function uses passed TMVar to signal when the server is ready to accept TCP requests (True)
 -- and when it is disconnected from the TCP socket once the server thread is killed (False).
 runSMPServerBlocking :: MsgStoreClass s => TMVar Bool -> ServerConfig s -> Maybe AttachHTTP -> IO ()
-runSMPServerBlocking started cfg attachHTTP_ = newEnv cfg >>= runReaderT (smpServer started cfg attachHTTP_)
+runSMPServerBlocking started cfg attachHTTP_ = newEnv cfg >>= \env -> runSMPServerEnv started env attachHTTP_
+
+runSMPServerEnv :: MsgStoreClass s => TMVar Bool -> Env s -> Maybe AttachHTTP -> IO ()
+runSMPServerEnv started env attachHTTP_ = runReaderT (smpServer started (config env) attachHTTP_) env
 
 type AttachHTTP = Socket -> TLS.Context -> IO ()
 
@@ -557,7 +557,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
           msgNtfNoSub' <- atomicSwapIORef (msgNtfNoSub ss) 0
           msgNtfLost' <- atomicSwapIORef (msgNtfLost ss) 0
           msgNtfExpired' <- atomicSwapIORef (msgNtfExpired ss) 0
-          _qBlocked <- atomicSwapIORef (qBlocked ss) 0 -- not logged, only reset
+          resetBlockedOnNewDay ss
           pRelays' <- getResetProxyStatsData pRelays
           pRelaysOwn' <- getResetProxyStatsData pRelaysOwn
           pMsgFwds' <- getResetProxyStatsData pMsgFwds
@@ -682,16 +682,13 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
       let ps = periodStatDataCounts $ _activeQueues d
           psNtf = periodStatDataCounts $ _activeQueuesNtf d
       entityCounts <- getEntityCounts @(StoreQueue s) $ queueStore st
-      pure ServerMetrics {statsData = d, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, rtsOptions}
+      reportCounts <- either (throwIO . userError . ("getReportCounts: " <>) . show) pure =<< getReportCounts @(StoreQueue s) (queueStore st)
+      pure ServerMetrics {statsData = d, activeQueueCounts = ps, activeNtfCounts = psNtf, entityCounts, reportCounts, rtsOptions}
 
     getRealTimeMetrics :: Env s -> IO RealTimeMetrics
     getRealTimeMetrics Env {sockets, msgStore_ = ms, server = srv@Server {subscribers, ntfSubscribers}} = do
       socketStats <- mapM (traverse getSocketStats) =<< readTVarIO sockets
-#if MIN_VERSION_base(4,18,0)
       threadsCount <- length <$> listThreads
-#else
-      let threadsCount = 0
-#endif
       clientsCount <- IM.size <$> getServerClients srv
       (deliveredSubs, deliveredTimes) <- getDeliveredMetrics =<< getSystemSeconds
       smpSubs <- getSubscribersMetrics subscribers
@@ -739,7 +736,7 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
 
     getClientService :: s -> TVar ChaChaDRG -> Int -> SMPServiceRole -> X.CertificateChain -> XV.Fingerprint -> ExceptT TransportError IO ServiceId
     getClientService ms g idSize role cert fp = do
-      newServiceId <- EntityId <$> atomically (C.randomBytes idSize g)
+      newServiceId <- EntityId <$> atomically (C.randomShortBytes idSize g)
       ts <- liftIO getSystemDate
       let sr = ServiceRec {serviceId = newServiceId, serviceRole = role, serviceCert = cert, serviceCertHash = fp, serviceCreatedAt = ts}
       withExceptT (const $ TEHandshake BAD_SERVICE) $ ExceptT $
@@ -862,16 +859,12 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                 hPutStrLn h $ "ntfServiceQueuesCount: " <> show ntfServiceQueuesCount
               CPStatsRTS -> getRTSStats >>= hPrint h
               CPThreads -> withAdminRole $ do
-#if MIN_VERSION_base(4,18,0)
                 threads <- liftIO listThreads
                 hPutStrLn h $ "Threads: " <> show (length threads)
                 forM_ (sort threads) $ \tid -> do
                   label <- threadLabel tid
                   status <- threadStatus tid
                   hPutStrLn h $ show tid <> " (" <> show status <> ") " <> fromMaybe "" label
-#else
-                hPutStrLn h "Not available on GHC 8.10"
-#endif
               CPSockets -> withUserRole $ unliftIO u (asks sockets) >>= readTVarIO >>= mapM_ putSockets
                 where
                   putSockets (tcpPort, socketsState) = do
@@ -882,7 +875,6 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                     hPutStrLn h $ "active: " <> show (socketsActive ss)
                     hPutStrLn h $ "leaked: " <> show (socketsLeaked ss)
               CPSocketThreads -> withAdminRole $ do
-#if MIN_VERSION_base(4,18,0)
                 unliftIO u (asks sockets) >>= readTVarIO >>= mapM_ putSocketThreads
                 where
                   putSocketThreads (tcpPort, (_, _, active')) = do
@@ -894,20 +886,13 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                           label <- threadLabel tid
                           status <- threadStatus tid
                           hPutStrLn h $ intercalate "," [tcpPort, show sid, show tid, show status, fromMaybe "" label]
-#else
-                hPutStrLn h "Not available on GHC 8.10"
-#endif
               CPServerInfo -> readTVarIO role >>= \case
                 CPRNone -> do
                   logError "Unauthorized control port command"
                   hPutStrLn h "AUTH"
                 r -> do
-#if MIN_VERSION_base(4,18,0)
                   threads <- liftIO listThreads
                   hPutStrLn h $ "Threads: " <> show (length threads)
-#else
-                  hPutStrLn h "Threads: not available on GHC 8.10"
-#endif
                   let Server {subscribers, ntfSubscribers} = srv
                   activeClients <- getServerClients srv
                   hPutStrLn h $ "Clients: " <> show (IM.size activeClients)
@@ -991,39 +976,16 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
                   Left e -> "error: " <> show e
                   Right (_, QueueRec {queueMode, status, updatedAt}) ->
                     "status: " <> show status <> ", updatedAt: " <> show updatedAt <> ", queueMode: " <> show queueMode
-              CPBlock qId info -> withUserRole $ unliftIO u $ do
-                st <- asks msgStore
-                stats <- asks serverStats
-                blocked <- liftIO $ readIORef $ qBlocked stats
-                let quota = dailyBlockQueueQuota cfg
-                if blocked >= quota && quota /= 0
-                  then liftIO $ hPutStrLn h $ "error: reached limit of " <> show quota <> " queues blocked daily"
-                  else do
-                    r <- liftIO $ runExceptT $ do
-                      (q, QueueRec {status}) <- ExceptT $ getSenderQueue st qId
-                      let rId = recipientId q
-                      when (status /= EntityBlocked info) $ do
-                        ExceptT $ blockQueue (queueStore st) q info
-                        liftIO $
-                          getSubscribedClient rId (queueSubscribers $ subscribers srv)
-                            $>>= readTVarIO
-                            >>= mapM_ (\c -> atomically (writeTBQueue (sndQ c) ([(NoCorrId, rId, ERR $ BLOCKED info)] , [])))
-                      pure (status, EntityBlocked info)
-                    case r of
-                      Left e -> liftIO $ hPutStrLn h $ "error: " <> show e
-                      Right (EntityActive, status') -> do
-                        incStat $ qBlocked stats
-                        liftIO $ hPutStrLn h $ "ok, queue blocked: " <> show status'
-                      Right (_, status') -> liftIO $ hPutStrLn h $ "ok, already inactive: " <> show status'
-              CPUnblock qId -> withUserRole $ unliftIO u $ do
-                st <- asks msgStore
-                r <- liftIO $ runExceptT $ do
-                  (q, QueueRec {status}) <- ExceptT $ getSenderQueue st qId
-                  case status of
-                    EntityBlocked info -> Right info <$ ExceptT (unblockQueue (queueStore st) q)
-                    EntityActive -> pure $ Left True
-                    EntityOff -> pure $ Left False
-                liftIO $ hPutStrLn h $ case r of
+              CPBlock qId info -> withUserRole $ do
+                r <- unliftIO u $ blockSenderQueue qId info
+                hPutStrLn h $ case r of
+                  Left (BQEQuota quota) -> "error: reached limit of " <> show quota <> " queues blocked daily"
+                  Left (BQEStore e) -> "error: " <> show e
+                  Right EntityActive -> "ok, queue blocked: " <> show (EntityBlocked info)
+                  Right _ -> "ok, already inactive: " <> show (EntityBlocked info)
+              CPUnblock qId -> withUserRole $ do
+                r <- unliftIO u $ unblockSenderQueue qId
+                hPutStrLn h $ case r of
                   Left e -> "error: " <> show e
                   Right (Right info) -> "ok, queue unblocked, reason to block was: " <> show info
                   Right (Left unblocked) -> if unblocked then "ok, queue was active" else "error, queue is inactive"
@@ -1035,11 +997,6 @@ smpServer started cfg@ServerConfig {transports, transportConfig = tCfg, startOpt
               CPQuit -> pure ()
               CPSkip -> pure ()
               where
-                getSenderQueue st qId =
-                  getQueueRec st SSender qId >>= \case
-                    Right r -> pure $ Right r
-                    Left AUTH -> getQueueRec st SSenderLink qId
-                    Left e ->  pure $ Left e
                 withUserRole action = readTVarIO role >>= \case
                   CPRAdmin -> action
                   CPRUser -> action
@@ -1092,6 +1049,82 @@ controlPortAuth h user admin role auth = do
       | Just auth == admin = CPRAdmin
       | Just auth == user = CPRUser
       | otherwise = CPRNone
+
+data BlockQueueError = BQEQuota Int | BQEStore ErrorType
+
+getSenderQueue :: MsgStoreClass s => s -> QueueId -> IO (Either ErrorType (StoreQueue s, QueueRec))
+getSenderQueue st qId =
+  getQueueRec st SSender qId >>= \case
+    Right r -> pure $ Right r
+    Left AUTH -> getQueueRec st SSenderLink qId
+    Left e -> pure $ Left e
+
+blockSenderQueue :: MsgStoreClass s => QueueId -> BlockingInfo -> M s (Either BlockQueueError ServerEntityStatus)
+blockSenderQueue qId info = do
+  st <- asks msgStore
+  liftIO (getSenderQueue st qId) >>= either (pure . Left . BQEStore) (blockStoreQueue info)
+
+blockStoreQueue :: MsgStoreClass s => BlockingInfo -> (StoreQueue s, QueueRec) -> M s (Either BlockQueueError ServerEntityStatus)
+blockStoreQueue info@BlockingInfo {reason} (q, QueueRec {status}) = do
+  quota <- asks $ dailyBlockQueueQuota . config
+  left <- blocksLeftToday
+  if left == Just 0
+    then pure $ Left $ BQEQuota quota
+    else do
+      stats <- asks serverStats
+      st <- asks msgStore
+      Server {subscribers} <- asks server
+      fmap (first BQEStore) $ liftIO $ runExceptT $ do
+        let rId = recipientId q
+        when (status /= EntityBlocked info) $ do
+          ExceptT $ blockQueue (queueStore st) q info
+          when (status == EntityActive) $ incStat $ qBlocked stats
+          liftIO $
+            getSubscribedClient rId (queueSubscribers subscribers)
+              $>>= readTVarIO
+              >>= mapM_ (`sendBlocked` rId)
+        ExceptT $ setQueueReportStatus st rId $ RSBlocked reason
+        pure status
+  where
+    sendBlocked c@Client {sndQ} rId = do
+      sent <- atomically $ tryWriteTBQueue sndQ t
+      unless sent $ forkClient c "blockStoreQueue.sendBlocked" $ atomically $ writeTBQueue sndQ t
+      where
+        t = ([(NoCorrId, rId, ERR $ BLOCKED info)], [])
+
+blocksLeftToday :: M s (Maybe Int)
+blocksLeftToday = do
+  quota <- asks $ dailyBlockQueueQuota . config
+  stats <- asks serverStats
+  blocked <- liftIO $ resetBlockedOnNewDay stats >> readIORef (qBlocked stats)
+  pure $ if quota == 0 then Nothing else Just $ max 0 $ quota - blocked
+
+resetBlockedOnNewDay :: ServerStats -> IO ()
+resetBlockedOnNewDay stats = do
+  today <- getSystemDate
+  blockedDay <- atomicSwapIORef (qBlockedDay stats) today
+  when (blockedDay /= today) $ atomicWriteIORef (qBlocked stats) 0
+
+unblockSenderQueue :: MsgStoreClass s => QueueId -> M s (Either ErrorType (Either Bool BlockingInfo))
+unblockSenderQueue qId = do
+  st <- asks msgStore
+  liftIO $ getSenderQueue st qId $>>= unblockStoreQueue st
+
+unblockStoreQueue :: MsgStoreClass s => s -> (StoreQueue s, QueueRec) -> IO (Either ErrorType (Either Bool BlockingInfo))
+unblockStoreQueue st (q, QueueRec {status}) = case status of
+  EntityBlocked info -> runExceptT $ do
+    ExceptT $ unblockQueue (queueStore st) q
+    ExceptT $ setQueueReportStatus st (recipientId q) RSUnblocked
+    pure $ Right info
+  EntityActive -> pure $ Right $ Left True
+  EntityOff -> pure $ Right $ Left False
+
+setQueueReportStatus :: forall s. MsgStoreClass s => s -> RecipientId -> ReportStatus -> IO (Either ErrorType ())
+setQueueReportStatus st rId status =
+  getRecipientReportedQueue @(StoreQueue s) (queueStore st) rId >>= \case
+    Right (Just ReportedQueue {reportedQueueId}) -> getSystemSeconds >>= setReportStatus @(StoreQueue s) (queueStore st) reportedQueueId status
+    Right Nothing -> pure $ Right ()
+    Left e -> pure $ Left e
 
 clientDisconnected :: forall s. Client s -> M s ()
 clientDisconnected c@Client {clientId, subscriptions, ntfSubscriptions, serviceSubsCount, ntfServiceSubsCount, connected, clientTHParams = THandleParams {sessionId, thAuth}, endThreads} = do
@@ -1293,27 +1326,26 @@ verifyLoadedQueue service thAuth t@(tAuth, authorized, (corrId, _, _)) = \case
   Left e -> VRFailed e
 
 verifyQueueTransmission :: forall s. Maybe THPeerClientService -> Maybe (THandleAuth 'TServer) -> SignedTransmission Cmd -> Maybe (StoreQueue s, QueueRec) -> VerificationResult s
-verifyQueueTransmission service thAuth (tAuth, authorized, (corrId, entId, command@(Cmd p cmd))) q_
+verifyQueueTransmission service thAuth (tAuth, authorized, (corrId, entId, command@(Cmd p _))) q_
   | not checkRole = VRFailed $ CMD PROHIBITED
   | not verifyServiceSig = VRFailed SERVICE
-  | otherwise = vc p cmd
+  | otherwise = case command of
+      Cmd SCreator (NEW NewQueueReq {rcvAuthKey = k}) -> verifiedWith k
+      Cmd SRecipient SUB -> verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)
+      Cmd SRecipient _ -> verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)
+      Cmd SRecipientService SUBS {} -> verifyServiceCmd
+      Cmd SSender (SKEY k) -> verifySecure k
+      -- SEND will be accepted without authorization before the queue is secured with KEY, SKEY or LSKEY command
+      Cmd SSender SEND {} -> verifyQueue $ \q -> if maybe (isNothing tAuth) verify (senderKey $ snd q) then VRVerified q_ else VRFailed AUTH
+      Cmd SIdleClient PING -> VRVerified Nothing
+      Cmd SSenderLink (LKEY k) -> verifySecure k
+      Cmd SSenderLink LGET -> verifyQueue $ \q -> if isContactQueue (snd q) then VRVerified q_ else VRFailed AUTH
+      Cmd SNotifier NSUB -> verifyQueue $ \q -> maybe dummyVerify (\n -> verifiedWith $ notifierKey n) (notifier $ snd q)
+      Cmd SNotifierService NSUBS {} -> verifyServiceCmd
+      Cmd SProxiedClient _ -> VRVerified Nothing
+      Cmd SProxyService (RFWD _) -> VRVerified Nothing
+      Cmd SResolver (RSLV _) -> VRVerified Nothing
   where
-    vc :: SParty p -> Command p -> VerificationResult s -- this pattern match works with ghc8.10.7, flat case sees it as non-exhastive.
-    vc SCreator (NEW NewQueueReq {rcvAuthKey = k}) = verifiedWith k
-    vc SRecipient SUB = verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)
-    vc SRecipient _ = verifyQueue $ \q -> verifiedWithKeys $ recipientKeys (snd q)
-    vc SRecipientService SUBS {} = verifyServiceCmd
-    vc SSender (SKEY k) = verifySecure k
-    -- SEND will be accepted without authorization before the queue is secured with KEY, SKEY or LSKEY command
-    vc SSender SEND {} = verifyQueue $ \q -> if maybe (isNothing tAuth) verify (senderKey $ snd q) then VRVerified q_ else VRFailed AUTH
-    vc SIdleClient PING = VRVerified Nothing
-    vc SSenderLink (LKEY k) = verifySecure k
-    vc SSenderLink LGET = verifyQueue $ \q -> if isContactQueue (snd q) then VRVerified q_ else VRFailed AUTH
-    vc SNotifier NSUB = verifyQueue $ \q -> maybe dummyVerify (\n -> verifiedWith $ notifierKey n) (notifier $ snd q)
-    vc SNotifierService NSUBS {} = verifyServiceCmd
-    vc SProxiedClient _ = VRVerified Nothing
-    vc SProxyService (RFWD _) = VRVerified Nothing
-    vc SResolver (RSLV _) = VRVerified Nothing
     checkRole = case (service, partyClientRole p) of
       (Just THClientService {serviceRole}, Just role) -> serviceRole == role
       _ -> True
@@ -1441,8 +1473,11 @@ client
       runExceptT $ do
         rcvAssocs <- ifNotNull rcvAssocQs $ setService SRecipientService clntServiceId_
         ntfAssocs <- ifNotNull ntfAssocQs $ setService SNotifierService clntServiceId_
-        subs <- lift $ M.fromList <$> mapM (\(q, qr) -> (recipientId q,) <$> subscribeQueue clntServiceId_ q qr) (filter (subscribable rcvAssocs) subMsgQs)
+        let subQs = filter (subscribable rcvAssocs) subMsgQs
+        subs <- lift $ M.fromList <$> mapM (\(q, qr) -> (recipientId q,) <$> subscribeQueue clntServiceId_ q qr) subQs
         msgs <- ifNotNull (map fst subMsgQs) $ mapExceptT liftIO . tryPeekMsgs ms
+        t <- liftIO getSystemDate
+        mapM_ (liftIO . void . updateQueuesTime (queueStore ms) t) $ L.nonEmpty [q | (q, QueueRec {updatedAt}) <- subQs, updatedAt /= Just t]
         pure (msgs, rcvAssocs, ntfAssocs, subs)
       where
         ifNotNull qs f = if null qs then pure M.empty else f qs
@@ -1715,9 +1750,9 @@ client
               ntfKeys_ <- forM ntfCreds $ \(NewNtfCreds notifierKey dhKey) -> do
                 (ntfPubDhKey, ntfPrivDhKey) <- atomically $ C.generateKeyPair g
                 pure (notifierKey, C.dh' dhKey ntfPrivDhKey, ntfPubDhKey)
-              let randId = EntityId <$> atomically (C.randomBytes idSize g)
+              let randId = EntityId <$> atomically (C.randomShortBytes idSize g)
                   -- the remaining 24 bytes are reserved, possibly for notifier ID in the new notifications protocol
-                  sndId' = B.take 24 $ C.sha3_384 (bs corrId)
+                  sndId' = senderIdFromCorrId (bs corrId)
                   tryCreate 0 = pure $ ERR INTERNAL
                   tryCreate n = do
                     (sndId, clntIds, queueData) <- case queueReqData of
@@ -1727,7 +1762,7 @@ client
                     -- The condition that client-provided sender ID must match hash of correlation ID
                     -- prevents "ID oracle" attack, when creating queue with supplied ID can be used to check
                     -- if queue with this ID still exists.
-                    if clntIds && unEntityId sndId /= sndId'
+                    if clntIds && sndId /= sndId'
                       then pure $ ERR $ CMD PROHIBITED
                       else do
                         rcvId <- randId
@@ -2343,12 +2378,15 @@ incStat :: MonadIO m => IORef Int -> m ()
 incStat r = liftIO $ atomicModifyIORef'_ r (+ 1)
 {-# INLINE incStat #-}
 
-randomId' :: Int -> M s ByteString
-randomId' n = atomically . C.randomBytes n =<< asks random
+randomId' :: Int -> M s ShortByteString
+randomId' n = atomically . C.randomShortBytes n =<< asks random
 
 randomId :: Int -> M s EntityId
 randomId = fmap EntityId . randomId'
 {-# INLINE randomId #-}
+
+encode :: ShortByteString -> ByteString
+encode = B64.encode . SB.fromShort
 
 saveServerMessages :: Bool -> MsgStore s -> IO ()
 saveServerMessages drainMsgs ms = case ms of
