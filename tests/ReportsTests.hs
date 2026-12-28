@@ -168,7 +168,7 @@ reportsTests = do
       it "should block a queue when the sending queue of its subscriber is full" $ testBlockFullSendingQueue msType
       it "should add links to review" $ testAddLinks msType
       it "should limit wrong passwords per network" $ testLoginLimit msType
-      it "should limit reports per address and network" $ testReportsPerMinute msType
+      it "should limit reports per address and network" $ testReportLimits msType
       it "should serve report page" $ testReportPage msType
       it "should show the confirmation text of the settings after a report" $ testReportConfirmation msType
       it "should accept reports as set and as changed via control port" $ testAcceptReports msType
@@ -1044,7 +1044,7 @@ testReportWebhook msType = withReportsServer msType $ \env w -> withLinkAgent $ 
     let w' = w {reportWebhook = Just wh}
     cmd' <- adminLogin w' env
     withAsync (runReportWebhook wh st) $ \_ -> withReportsApp env w' $ \_ request -> do
-      let post links = request "/report" [] $ H1.urlEncodedBody [("links", B.intercalate "\n" $ map strEncode links), ("reason", "spam"), ("comment", "Sends ads")]
+      let post links = resetReportCounts w >> request "/report" [] (H1.urlEncodedBody [("links", B.intercalate "\n" $ map strEncode links), ("reason", "spam"), ("comment", "Sends ads")])
       formSent <- post [CLShort contact, full, CLShort group, testLink 1, CLShort unreadable]
       H1.responseStatus formSent `shouldBe` N.ok200
       contactRq <- reportedQueueIdOf st =<< queueIdOf st contact
@@ -2057,49 +2057,76 @@ testLoginLimit msType = withReportsServer msType $ \env w -> do
 secondsAgo :: Int64 -> RoundedSystemTime t -> RoundedSystemTime t
 secondsAgo n (RoundedSystemTime t) = RoundedSystemTime $ t - n
 
-testReportsPerMinute :: HasTestEnv => AStoreType -> IO ()
-testReportsPerMinute msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
-  let sends n addr = replicateM_ n $ allowRequest w (recentReports w) addr `shouldReturn` True
-      limited addr = allowRequest w (recentReports w) addr `shouldReturn` False
-      fullAddresses = maxNetworkReports `div` maxAddressReports
-  sends maxAddressReports $ ipv4 (10, 0, 0, 1)
-  limited $ ipv4 (10, 0, 0, 1)
-  limited $ ipv6 (0, 0, 0, 0, 0, 0xffff, 0x0a00, 0x0001)
-  forM_ [2 .. fullAddresses] $ \n -> sends maxAddressReports $ ipv4 (10, 0, 0, fromIntegral n)
-  limited $ ipv4 (10, 0, 0, 200)
-  sends 1 $ ipv4 (10, 0, 1, 200)
-  sends maxAddressReports $ ipv6 (0x2001, 0xdb8, 1, 1, 0, 0, 0, 1)
-  limited $ ipv6 (0x2001, 0xdb8, 1, 1, 0, 0, 0, 2)
-  forM_ [2 .. fullAddresses] $ \n -> sends maxAddressReports $ ipv6 (0x2001, 0xdb8, 1, fromIntegral n, 0, 0, 0, 1)
-  limited $ ipv6 (0x2001, 0xdb8, 1, 200, 0, 0, 0, 1)
-  sends 1 $ ipv6 (0x2001, 0xdb8, 2, 1, 0, 0, 0, 1)
+resetReportCounts :: ReportsWeb -> IO ()
+resetReportCounts w = atomically $ do
+  writeTVar (recentReports w) (RoundedSystemTime 0, M.empty)
+  writeTVar (dailyReports w) (RoundedSystemTime 0, M.empty)
+
+testReportLimits :: HasTestEnv => AStoreType -> IO ()
+testReportLimits msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
+  let allowed addr = allowReport w addr `shouldReturn` Right ()
+      refusedFor maxWait addr = allowReport w addr >>= either (`shouldSatisfy` (\s -> s > 0 && s <= maxWait)) (const $ expectationFailure "report allowed")
+      refused = refusedFor 300
+      refusedToday = refusedFor 86400
+      endRecentWindow = atomically $ modifyTVar' (recentReports w) $ first $ secondsAgo 300
+      endDay = atomically $ modifyTVar' (dailyReports w) $ first $ secondsAgo 86400
+      network2 n = ipv4 (10, 0, 2, n)
+  allowed $ ipv4 (10, 0, 0, 1)
+  refused $ ipv4 (10, 0, 0, 1)
+  refused $ ipv6 (0, 0, 0, 0, 0, 0xffff, 0x0a00, 0x0001)
+  forM_ [2 .. maxNetworkReports] $ \n -> allowed $ ipv4 (10, 0, 0, fromIntegral n)
+  refused $ ipv4 (10, 0, 0, 200)
+  allowed $ ipv4 (10, 0, 1, 200)
+  allowed $ ipv6 (0x2001, 0xdb8, 1, 1, 0, 0, 0, 1)
+  refused $ ipv6 (0x2001, 0xdb8, 1, 1, 0, 0, 0, 2)
+  forM_ [2 .. maxNetworkReports] $ \n -> allowed $ ipv6 (0x2001, 0xdb8, 1, fromIntegral n, 0, 0, 0, 1)
+  refused $ ipv6 (0x2001, 0xdb8, 1, 200, 0, 0, 0, 1)
+  allowed $ ipv6 (0x2001, 0xdb8, 2, 1, 0, 0, 0, 1)
+  forM_ [1 .. maxAddressReportsDay] $ \_ -> endRecentWindow >> allowed (network2 1)
+  endRecentWindow
+  refusedToday $ network2 1
+  forM_ [2 .. 6] $ \n -> allowed $ network2 n
+  refused $ network2 7
+  endRecentWindow
+  forM_ [7, 8] $ \n -> allowed $ network2 n
+  refusedToday $ network2 9
+  endRecentWindow
+  refusedToday $ network2 9
+  endDay
+  allowed $ network2 9
   contact <- createContactLink a contactData
   contactId <- queueIdOf (msgStore env) contact
   withReportsApp env w $ \_ request -> do
     let post reason = request "/report" [] $ H1.urlEncodedBody [("links", strEncode contact), ("reason", reason), ("comment", "kept comment")]
-    sends maxAddressReports testAddr
+    allowed testAddr
     tooMany <- post "spam"
     H1.responseStatus tooMany `shouldBe` N.tooManyRequests429
-    lookup "Retry-After" (H1.responseHeaders tooMany) `shouldBe` Just "60"
-    tooMany `bodyContains` "Too many reports were sent from your network, please try again in a minute."
+    (B.readInt =<< lookup "Retry-After" (H1.responseHeaders tooMany)) `shouldSatisfy` maybe False (\(s, rest) -> s > 0 && s <= 300 && B.null rest)
+    tooMany `bodyContains` "Too many reports were sent from your network, please try again later."
     tooMany `bodyContains` "kept comment</textarea>"
+    tooMany `bodyContains` "Contact the operator"
     recipientReportedQueue (msgStore env) contactId `shouldReturn` Nothing
     post "" >>= (`shouldBe` N.badRequest400) . H1.responseStatus
     request "/report" [] id >>= (`shouldBe` N.ok200) . H1.responseStatus
     let checkMissing = request ("/report?link=" <> N.urlEncode True (strEncode $ testLink 1)) [] id
     checkMissing >>= (`shouldBe` N.notFound404) . H1.responseStatus
-    replicateM_ (maxAddressReports - 1) $ allowRequest w (recentLinkChecks w) testAddr `shouldReturn` True
+    replicateM_ (maxAddressLinkChecks - 1) $ allowLinkCheck w testAddr `shouldReturn` True
     unchecked <- checkMissing
     H1.responseStatus unchecked `shouldBe` N.ok200
     unchecked `bodyLacks` "This link does not exist on this server."
     unchecked `bodyContains` (encodeUtf8 (escapeHtml $ safeDecodeUtf8 $ strEncode $ testLink 1) <> "</textarea>")
-  limited testAddr
-  atomically $ modifyTVar' (recentReports w) $ first $ secondsAgo 60
-  sends 1 testAddr
+  refused testAddr
+  endRecentWindow
+  allowed testAddr
   window <- getRoundedSystemTime
   atomically $ writeTVar (recentReports w) (window, M.fromList [(bshow n, 1) | n <- [1 .. maxCountedClients]])
-  sends 1 testAddr
+  allowed testAddr
   M.size . snd <$> readTVarIO (recentReports w) >>= (`shouldSatisfy` (<= maxCountedClients))
+  day <- getRoundedSystemTime
+  atomically $ writeTVar (dailyReports w) (day, M.fromList [(bshow n, 1) | n <- [1 .. maxCountedClients]])
+  endRecentWindow
+  allowed testAddr
+  M.size . snd <$> readTVarIO (dailyReports w) >>= (`shouldSatisfy` (<= maxCountedClients))
 
 testControlPort :: HasTestEnv => AStoreType -> IO ()
 testControlPort msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -> do
@@ -2211,7 +2238,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
   withReportsApp env w $ \port request -> do
     let get path = request path [] id
         origin = "http://127.0.0.1:" <> B.pack (show port)
-        post params = request "/report" [("Origin", origin)] $ H1.urlEncodedBody params
+        post params = resetReportCounts w >> request "/report" [("Origin", origin)] (H1.urlEncodedBody params)
 
     other <- get "/index.html"
     H1.responseStatus other `shouldBe` N.notFound404
@@ -2221,7 +2248,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     H1.responseStatus form `shouldBe` N.ok200
     form `bodyContains` ">Report a link</h1>"
     form `bodyContains` "One link per line"
-    form `bodyContains` "data-max-links=\"20\""
+    form `bodyContains` "data-max-links=\"5\""
     form `bodyContains` "<h2 class=\"reports-heading\">Contact the operator</h2>"
     form `bodyContains` "SimpleX: <a href=\"https://simplex.chat/contact#/?v=1&amp;smp=address\" target=\"_blank\">open address</a>"
     form `bodyContains` "Email: <a href=\"mailto:abuse@example.org\">abuse@example.org</a>"
@@ -2264,13 +2291,13 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     invalidLinks `bodyContains` "Only links of SimpleX addresses, groups and channels are accepted: https://example.com, &lt;b&gt;"
     tooMany <- post $ reportParams $ map (strEncode . testLink) [1 .. maxReportLinks + 1]
     H1.responseStatus tooMany `shouldBe` N.badRequest400
-    tooMany `bodyContains` "Up to 20 links can be sent at once, there are 21."
+    tooMany `bodyContains` "Up to 5 links can be sent at once, there are 6."
     let shortLines = take 16000 $ B.pack <$> replicateM 3 ['a' .. 'z']
         largeForm links = timeout 500000 $ request "/report" [("Content-Type", "application/x-www-form-urlencoded")] $ \req ->
           req {H1.method = "POST", H1.requestBody = H1.RequestBodyBS $ "links=" <> links}
     manyLines <- largeForm $ B.unlines shortLines
     (H1.responseStatus <$> manyLines) `shouldBe` Just N.badRequest400
-    forM_ manyLines (`bodyContains` "Up to 20 links can be sent at once, there are 16000.")
+    forM_ manyLines (`bodyContains` "Up to 5 links can be sent at once, there are 16000.")
     notText <- largeForm $ B.replicate 65000 '\255'
     (H1.responseStatus <$> notText) `shouldBe` Just N.badRequest400
     forM_ notText (`bodyContains` "The report is not valid UTF-8 text.")
@@ -2308,7 +2335,7 @@ testReportPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a 
     blocked `bodyContains` "#preventing-server-abuse-without-compromising-e2e-encryption\" target=\"_blank\">How it works</a>"
     blocked `bodyLacks` "value=\"spam\""
 
-    results <- post $ reportParams $ [linkStr, fullStr, groupStr, missingStr] <> map (strEncode . testLink) [2 .. 7]
+    results <- post $ reportParams [linkStr, fullStr, groupStr, missingStr, strEncode $ testLink 2]
     H1.responseStatus results `shouldBe` N.ok200
     results `bodyContains` ">Report sent</h1>"
     results `bodyContains` "<p class=\"reports-text\">Thank you for your report.</p>"
@@ -2329,7 +2356,7 @@ testReportConfirmation msType = withReportsServer msType $ \env w -> withLinkAge
   let confirmation = "<p class=\"reports-text\">Received &amp; queued: &lt;b&gt;1&lt;/b&gt;</p>"
       reportParams ls = [("links", B.intercalate "\r\n" ls), ("reason", "spam")]
   withReportsApp env w {reportConfirmation = "Received & queued: <b>1</b>"} $ \port request -> do
-    let post params = request "/report" [("Origin", "http://127.0.0.1:" <> B.pack (show port))] $ H1.urlEncodedBody params
+    let post params = resetReportCounts w >> request "/report" [("Origin", "http://127.0.0.1:" <> B.pack (show port))] (H1.urlEncodedBody params)
     one <- post $ reportParams [strEncode contact]
     one `bodyContains` confirmation
     several <- post $ reportParams [strEncode contact, strEncode $ testLink 1]
@@ -2376,6 +2403,7 @@ testAdminPage msType = withReportsServer msType $ \env w -> withLinkAgent $ \a -
     adminPage <- request adminPath [] id
     H1.responseStatus adminPage `shouldBe` N.ok200
     adminPage `bodyContains` "<script src=\"/media/admin.js\"></script>"
+    adminPage `bodyContains` "data-max-links=\"20\""
     adminPage `bodyContains` "data-max-comment=\"1000\""
     adminPage `bodyLacks` "alice"
     forM_ [(adminPath, N.ok200), ("/report", N.ok200), ("/report?link=x", N.badRequest400)] $ \(path, status) -> do

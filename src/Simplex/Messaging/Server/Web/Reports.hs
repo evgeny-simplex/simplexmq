@@ -36,13 +36,19 @@ module Simplex.Messaging.Server.Web.Reports
     processReport,
     completeReport,
     webhookBody,
-    allowRequest,
+    allowReport,
+    allowLinkCheck,
     maxShownQueues,
     maxReportLinks,
+    maxAdminLinks,
     maxCommentLength,
     maxFailedLogins,
     maxAddressReports,
     maxNetworkReports,
+    maxAddressReportsDay,
+    maxNetworkReportsDay,
+    maxAddressLinkChecks,
+    maxNetworkLinkChecks,
     maxCountedClients,
     maxWebhookBodySize,
     escapeHtml,
@@ -81,8 +87,9 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (decodeUtf8', encodeUtf8)
+import Data.Typeable (Proxy (..))
 import Data.Word (Word16, Word8)
-import GHC.TypeLits (KnownNat)
+import GHC.TypeLits (KnownNat, natVal)
 import qualified Network.HTTP.Client as HC
 import Network.HTTP.Client.TLS (tlsManagerSettings)
 import qualified Network.HTTP.Types as N
@@ -119,7 +126,8 @@ data ReportsWeb = ReportsWeb
     adminPageToken :: Maybe ByteString,
     sessions :: TMap SessionToken SystemSeconds,
     failedLogins :: RequestCounts 3600 ByteString,
-    recentReports :: RequestCounts 60 ByteString,
+    recentReports :: RequestCounts 300 ByteString,
+    dailyReports :: RequestCounts 86400 ByteString,
     recentLinkChecks :: RequestCounts 60 ByteString,
     reportsSalt :: ByteString,
     reportWebhook :: Maybe ReportWebhook
@@ -256,9 +264,10 @@ newReportsWeb serverStarted pageHtml contacts reportConfirmation adminPassword a
   sessions <- TM.emptyIO
   failedLogins <- newTVarIO (RoundedSystemTime 0, M.empty)
   recentReports <- newTVarIO (RoundedSystemTime 0, M.empty)
+  dailyReports <- newTVarIO (RoundedSystemTime 0, M.empty)
   recentLinkChecks <- newTVarIO (RoundedSystemTime 0, M.empty)
   reportsSalt <- atomically . C.randomBytes 32 =<< C.newRandom
-  pure ReportsWeb {serverStarted, pageHtml, contacts, reportConfirmation, adminPassword, adminPageToken, sessions, failedLogins, recentReports, recentLinkChecks, reportsSalt, reportWebhook}
+  pure ReportsWeb {serverStarted, pageHtml, contacts, reportConfirmation, adminPassword, adminPageToken, sessions, failedLogins, recentReports, dailyReports, recentLinkChecks, reportsSalt, reportWebhook}
 
 newReportWebhook :: ReportWebhookConfig -> IO ReportWebhook
 newReportWebhook ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval, webhookTimeout} = do
@@ -281,7 +290,10 @@ maxShownQueues :: Int
 maxShownQueues = 100
 
 maxReportLinks :: Int
-maxReportLinks = 20
+maxReportLinks = 5
+
+maxAdminLinks :: Int
+maxAdminLinks = 20
 
 maxCommentLength :: Int
 maxCommentLength = 1000
@@ -293,10 +305,22 @@ maxFailedLogins :: Int
 maxFailedLogins = 3
 
 maxAddressReports :: Int
-maxAddressReports = 5
+maxAddressReports = 1
 
 maxNetworkReports :: Int
-maxNetworkReports = 30
+maxNetworkReports = 5
+
+maxAddressReportsDay :: Int
+maxAddressReportsDay = 3
+
+maxNetworkReportsDay :: Int
+maxNetworkReportsDay = 10
+
+maxAddressLinkChecks :: Int
+maxAddressLinkChecks = 5
+
+maxNetworkLinkChecks :: Int
+maxNetworkLinkChecks = 30
 
 maxCountedClients :: Int
 maxCountedClients = 32768
@@ -332,7 +356,7 @@ reportRoute w env req = case routeMethod req of
        in case decodeContactLink s of
             Left _ -> pure $ formPage N.badRequest400 (Just $ contactLinksOnlyText <> ".") form
             Right l ->
-              allowRequest w (recentLinkChecks w) (remoteHost req) >>= \case
+              allowLinkCheck w (remoteHost req) >>= \case
                 False -> pure $ formPage N.ok200 Nothing form
                 True -> either (responsePage form) (const $ formPage N.ok200 Nothing form) . activeQueue <$> getContactQueue (serverIdentity env) st l
   "POST" -> withBody formContentType req $ \body -> do
@@ -340,9 +364,9 @@ reportRoute w env req = case routeMethod req of
     case reportRequest form of
       Left err -> pure $ formPage N.badRequest400 (Just err) form
       Right r ->
-        allowRequest w (recentReports w) (remoteHost req) >>= \case
-          False -> pure $ mapResponseHeaders (("Retry-After", "60") :) $ formPage N.tooManyRequests429 (Just tooManyReportsText) form
-          True ->
+        allowReport w (remoteHost req) >>= \case
+          Left retryAfter -> pure $ mapResponseHeaders (("Retry-After", bshow retryAfter) :) $ formPage N.tooManyRequests429 (Just tooManyReportsText) form
+          Right () ->
             processReport (serverIdentity env) st (reportWebhook w) r >>= \case
               (_, response) :| [] -> pure $ responsePage form response
               responses -> pure $ responsesPage responses
@@ -370,7 +394,7 @@ reportRoute w env req = case routeMethod req of
     reportSent = "Report sent"
     notHostedText = "This link does not exist on this server."
     busyText = "Reports are not accepted now, please try again later."
-    tooManyReportsText = "Too many reports were sent from your network, please try again in a minute."
+    tooManyReportsText = "Too many reports were sent from your network, please try again later."
     blockedText = \case
       BRSpam -> "Connection is already blocked by server operator: Spam."
       BRContent -> "Connection is already blocked by server operator: Content violates conditions of use."
@@ -381,7 +405,7 @@ adminAllowed ReportsWeb {adminPassword, adminPageToken} req =
 
 adminRoute :: MsgStoreClass s => ReportsWeb -> Env s -> Request -> IO Response
 adminRoute w env req = case routeMethod req of
-  "GET" -> pure $ page w N.ok200 "Reports" $ "<div id=\"admin\" class=\"reports\" data-max-links=\"" <> tshow maxReportLinks <> "\" data-max-comment=\"" <> tshow maxCommentLength <> "\"><noscript>This page requires JavaScript.</noscript></div><script src=\"/media/report.js\"></script><script src=\"/media/admin.js\"></script>"
+  "GET" -> pure $ page w N.ok200 "Reports" $ "<div id=\"admin\" class=\"reports\" data-max-links=\"" <> tshow maxAdminLinks <> "\" data-max-comment=\"" <> tshow maxCommentLength <> "\"><noscript>This page requires JavaScript.</noscript></div><script src=\"/media/report.js\"></script><script src=\"/media/admin.js\"></script>"
   "POST" -> withBody jsonContentType req $ \body -> case decodeAdminCommand body of
     Left _ -> pure $ responseLBS N.badRequest400 textHeaders "Bad command"
     Right cmd -> responseLBS N.ok200 (("Content-Type", jsonContentType) : securityHeaders) . J.encode <$> processAdminCommand w env (remoteHost req) sessionToken cmd
@@ -557,21 +581,40 @@ clientKeys ReportsWeb {reportsSalt} addr = (key address, key network)
 startLogin :: ReportsWeb -> ByteString -> IO Bool
 startLogin w network = countRequest (failedLogins w) [(network, maxFailedLogins)]
 
-allowRequest :: ReportsWeb -> RequestCounts 60 ByteString -> SockAddr -> IO Bool
-allowRequest w counts addr = countRequest counts [(address, maxAddressReports), (network, maxNetworkReports)]
+allowLinkCheck :: ReportsWeb -> SockAddr -> IO Bool
+allowLinkCheck w addr = countRequest (recentLinkChecks w) [(address, maxAddressLinkChecks), (network, maxNetworkLinkChecks)]
+  where
+    (address, network) = clientKeys w addr
+
+allowReport :: ReportsWeb -> SockAddr -> IO (Either Int64 ())
+allowReport w addr = do
+  now <- getSystemSeconds
+  atomically $ do
+    recent <- checkCounts (recentReports w) now [(address, maxAddressReports), (network, maxNetworkReports)]
+    daily <- checkCounts (dailyReports w) now [(address, maxAddressReportsDay), (network, maxNetworkReportsDay)]
+    case partitionEithers [recent, daily] of
+      ([], adds) -> sequence_ adds $> Right ()
+      (retryAfter : rest, _) -> pure $ Left $ maximum (retryAfter :| rest)
   where
     (address, network) = clientKeys w addr
 
 countRequest :: (KnownNat seconds, Ord k) => RequestCounts seconds k -> [(k, Int)] -> IO Bool
 countRequest counts limits = do
-  window <- getRoundedSystemTime
-  atomically $ do
-    (window', ns) <- readTVar counts
-    let current = if window == window' then ns else M.empty
+  now <- getSystemSeconds
+  atomically $ checkCounts counts now limits >>= either (const $ pure False) ($> True)
+
+checkCounts :: forall seconds k. (KnownNat seconds, Ord k) => RequestCounts seconds k -> SystemSeconds -> [(k, Int)] -> STM (Either Int64 (STM ()))
+checkCounts counts (RoundedSystemTime now) limits = do
+  (window', ns) <- readTVar counts
+  let current = if window == window' then ns else M.empty
+  pure $
     if any (\(k, limit) -> M.findWithDefault 0 k current >= limit) limits
-      then pure False
-      else writeTVar counts (window, foldr (addOne . fst) current limits) $> True
+      then Left $ windowStart + windowSeconds - now
+      else Right $ writeTVar counts (window, foldr (addOne . fst) current limits)
   where
+    windowSeconds = fromIntegral $ natVal $ Proxy @seconds
+    windowStart = (now `div` windowSeconds) * windowSeconds
+    window = RoundedSystemTime windowStart
     addOne k ns = M.insertWith (+) k 1 $ if M.size ns >= maxCountedClients && M.notMember k ns then M.deleteMin ns else ns
 
 validSession :: ReportsWeb -> Maybe SessionToken -> IO Bool
