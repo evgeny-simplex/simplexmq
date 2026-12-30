@@ -1612,11 +1612,27 @@ encodeASNObj k = toStrict . encodeASN1 DER $ toASN1 k []
 
 -- Decoding of binary X509 'CryptoPublicKey'.
 decodePubKey :: CryptoPublicKey k => ByteString -> Either String k
-decodePubKey = decodeASNKey >=> x509ToPublic >=> pubKey
+decodePubKey s = maybe (decodeASNKey s >>= x509ToPublic) Right (derPublicKey s) >>= pubKey
 
 -- Decoding of binary PKCS8 'PrivateKey'.
 decodePrivKey :: CryptoPrivateKey k => ByteString -> Either String k
-decodePrivKey = decodeASNKey >=> x509ToPrivate >=> privKey
+decodePrivKey s = maybe (decodeASNKey s >>= x509ToPrivate) Right (derPrivateKey s) >>= privKey
+
+derPublicKey :: ByteString -> Maybe APublicKey
+derPublicKey s = case B.splitAt 12 s of
+  ("\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00", k) -> APublicKey SEd25519 . PublicKeyEd25519 <$> CE.maybeCryptoError (Ed25519.publicKey k)
+  ("\x30\x43\x30\x05\x06\x03\x2b\x65\x71\x03\x3a\x00", k) -> APublicKey SEd448 . PublicKeyEd448 <$> CE.maybeCryptoError (Ed448.publicKey k)
+  ("\x30\x2a\x30\x05\x06\x03\x2b\x65\x6e\x03\x21\x00", k) -> APublicKey SX25519 . PublicKeyX25519 <$> CE.maybeCryptoError (X25519.publicKey k)
+  ("\x30\x42\x30\x05\x06\x03\x2b\x65\x6f\x03\x39\x00", k) -> APublicKey SX448 . PublicKeyX448 <$> CE.maybeCryptoError (X448.publicKey k)
+  _ -> Nothing
+
+derPrivateKey :: ByteString -> Maybe APrivateKey
+derPrivateKey s = case B.splitAt 16 s of
+  ("\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20", k) -> APrivateKey SEd25519 . PrivateKeyEd25519 <$> CE.maybeCryptoError (Ed25519.secretKey k)
+  ("\x30\x47\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x71\x04\x3b\x04\x39", k) -> APrivateKey SEd448 . PrivateKeyEd448 <$> CE.maybeCryptoError (Ed448.secretKey k)
+  ("\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x22\x04\x20", k) -> APrivateKey SX25519 . PrivateKeyX25519 <$> CE.maybeCryptoError (X25519.secretKey k)
+  ("\x30\x46\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6f\x04\x3a\x04\x38", k) -> APrivateKey SX448 . PrivateKeyX448 <$> CE.maybeCryptoError (X448.secretKey k)
+  _ -> Nothing
 
 x509ToPublic :: (X.PubKey, [ASN1]) -> Either String APublicKey
 x509ToPublic = \case

@@ -142,6 +142,11 @@ cryptoTests = do
     describe "Ed448" $ testEncoding C.SEd448
     describe "X25519" $ testEncoding C.SX25519
     describe "X448" $ testEncoding C.SX448
+  describe "X509 key decoding as ASN.1" $ do
+    describe "Ed25519" $ testDecodingAsASN1 C.SEd25519
+    describe "Ed448" $ testDecodingAsASN1 C.SEd448
+    describe "X25519" $ testDecodingAsASN1 C.SX25519
+    describe "X448" $ testDecodingAsASN1 C.SX448
   describe "X509 chains" $ do
     it "should validate certificates" testValidateX509
     it "should validate a session certificate signed by the online certificate" testValidateSessionCertificate
@@ -333,6 +338,18 @@ testEncoding alg = it "should encode / decode key" . ioProperty $ do
   pure $ \(_ :: Int) ->
     C.decodePubKey (C.encodePubKey k) == Right k
       && C.decodePrivKey (C.encodePrivKey pk) == Right pk
+
+testDecodingAsASN1 :: C.AlgorithmI a => C.SAlgorithm a -> Spec
+testDecodingAsASN1 alg = it "should decode keys and their changed encodings as the ASN.1 decoder" . ioProperty $ do
+  g <- C.newRandom
+  (k, pk) <- atomically $ C.generateAKeyPair alg g
+  pure $ \(i :: Int, b :: Word8) ->
+    all (\s -> C.decodePubKey s == (C.decodeASNKey s >>= C.x509ToPublic)) (encodings i b $ C.encodePubKey k)
+      && all (\s -> C.decodePrivKey s == (C.decodeASNKey s >>= C.x509ToPrivate)) (encodings i b $ C.encodePrivKey pk)
+  where
+    encodings i b s =
+      let n = i `mod` B.length s
+       in [s, s <> "\0", B.take n s, B.take n s <> B.singleton (toEnum $ fromIntegral b) <> B.drop (n + 1) s]
 
 testValidateX509 :: IO ()
 testValidateX509 = do
