@@ -470,6 +470,8 @@ library
     , yaml ==0.11.*
     , zstd ==0.1.3.*
   default-language: Haskell2010
+  if flag(client_library)
+    ghc-options: -O1 -funfolding-use-threshold=30 -funfolding-creation-threshold=250
   if flag(swift)
     cpp-options: -DswiftJSON
   if flag(slow_servers)
