@@ -3,7 +3,7 @@
 ## Problem
 
 For each message that the delivery worker sends, `getPendingQueueMsg` reads the connection's receive queues
-with their keys and returns the first one with the message (src/Simplex/Messaging/Agent/Store/AgentStore.hs:1112-1115).
+with their keys and returns the first one with the message (src/Simplex/Messaging/Agent/Store/AgentStore.hs:1125-1128).
 The worker reads it for three message types only (`runSmpQueueMsgDelivery`, src/Simplex/Messaging/Agent.hs):
 
 | Message type | Use of the receive queue |
@@ -33,7 +33,7 @@ sequenceDiagram
 
 - The worker gets the same receive queue for the three types, and does not read it for the others.
 - A message of another type is no longer marked failed when a receive queue row of its connection fails to load
-  (`tryGetItem` marks the message failed on an error or exception of `getMsgData`, AgentStore.hs:1153-1157).
+  (`tryGetItem` marks the message failed on an error or exception of `getMsgData`, AgentStore.hs:1163-1167).
 
 ## Tests
 
