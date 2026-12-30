@@ -1385,10 +1385,13 @@ deleteSndMsgsExpired db ttl limit = do
       DELETE FROM messages
       WHERE (conn_id, internal_id) IN (
         SELECT conn_id, internal_id
-        FROM messages
-        WHERE internal_ts < ? AND internal_snd_id IS NOT NULL
-        ORDER BY internal_ts ASC
-        LIMIT ?
+        FROM (
+          SELECT conn_id, internal_id
+          FROM messages
+          WHERE internal_ts < ? AND internal_snd_id IS NOT NULL
+          ORDER BY internal_ts ASC
+          LIMIT ?
+        ) AS expired
       )
     |]
     (cutoffTs, limit)

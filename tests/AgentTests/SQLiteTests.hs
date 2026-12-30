@@ -159,6 +159,7 @@ storeTests = do
           testCreateSndMsg
           testCreateRcvAndSndMsgs
       describe "deleteRatchetKeyHashesExpired" testDeleteRatchetKeyHashesExpired
+      describe "deleteSndMsgsExpired" testDeleteSndMsgsExpired
       it "should keep only the newest skipped message keys" testGetSkippedMsgKeys
       describe "Work items" $ do
         it "should getPendingQueueMsg" testGetPendingQueueMsg
@@ -765,6 +766,22 @@ testDeleteRatchetKeyHashesExpired =
     deleteRatchetKeyHashesExpired db 0 4
     mapM (checkRatchetKeyHashExists db connId) hashes `shouldReturn` [False, False, True, True, True, True]
     mapM (checkRatchetKeyHashExists db connId') (take 4 hashes) `shouldReturn` replicate 4 True
+
+testDeleteSndMsgsExpired :: SpecWith DBStore
+testDeleteSndMsgsExpired =
+  it "should delete the oldest sent messages up to the limit" . withStoreTransaction $ \db -> do
+    g <- C.newRandom
+    Right (connId, rq) <- createRcvConn db g cData1 rcvQueue1 SCMInvitation
+    testCreateRcvMsg_ db 0 "" connId rq $ mkRcvMsgData (InternalId 1) (InternalRcvId 1) 1 "1" "rcv_hash"
+    forM_ ([3, 1, 4, 5, 2] :: [NominalDiffTime]) $ \s -> do
+      Right (internalId, internalSndId, _) <- updateSndIds db connId
+      createSndMsg db connId $ mkSndMsgData internalId internalSndId "snd_hash"
+      DB.execute db "UPDATE messages SET internal_ts = ? WHERE conn_id = ? AND internal_id = ?" (addUTCTime s ts, connId, internalId)
+    deleteSndMsgsExpired db 0 2
+    map fromOnly <$> DB.query db "SELECT internal_id FROM messages WHERE conn_id = ? ORDER BY internal_id" (Only connId)
+      `shouldReturn` ([1, 2, 4, 5] :: [Int])
+    map fromOnly <$> DB.query db "SELECT internal_id FROM snd_messages WHERE conn_id = ? ORDER BY internal_id" (Only connId)
+      `shouldReturn` ([2, 4, 5] :: [Int])
 
 testGetSkippedMsgKeys :: DBStore -> Expectation
 testGetSkippedMsgKeys st = do
