@@ -963,7 +963,7 @@ testGetPendingQueueMsgRcvQueue st = do
     Right sq <- upgradeRcvConnToDuplex db connId sndQueue1
     testCreateSndMsg_ db "" connId sq $ mkSndMsgData (InternalId 1) (InternalSndId 1) "hash_dummy"
     Right (Just (Nothing, PendingMsgData {msgId = InternalId 1})) <- getPendingQueueMsg db connId sq
-    forM_ [AM_HELLO_, AM_CONN_INFO, AM_CONN_INFO_REPLY] $ \t -> do
+    forM_ ([AM_HELLO_, AM_CONN_INFO, AM_CONN_INFO_REPLY] :: [AgentMessageType]) $ \t -> do
       DB.execute db "UPDATE messages SET msg_type = ? WHERE conn_id = ? AND internal_id = ?" (t, connId, 1 :: Int)
       Right (Just (Just rq', PendingMsgData {msgId = InternalId 1})) <- getPendingQueueMsg db connId sq
       rq' `shouldBe` rq
