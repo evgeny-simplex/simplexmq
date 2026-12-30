@@ -1110,8 +1110,11 @@ getPendingQueueMsg db connId SndQueue {dbQueueId} =
           (connId, dbQueueId)
     getMsgData :: InternalId -> IO (Either StoreError (Maybe RcvQueue, PendingMsgData))
     getMsgData msgId = runExceptT $ do
-      msg <- ExceptT $ firstRow' pendingMsgData err getMsgData_
-      rq_ <- liftIO $ L.head <$$> getRcvQueuesByConnId_ db connId
+      msg@PendingMsgData {msgType} <- ExceptT $ firstRow' pendingMsgData err getMsgData_
+      rq_ <-
+        if msgType `elem` [AM_HELLO_, AM_CONN_INFO, AM_CONN_INFO_REPLY]
+          then liftIO $ L.head <$$> getRcvQueuesByConnId_ db connId
+          else pure Nothing
       pure (rq_, msg)
       where
         getMsgData_ =

@@ -162,6 +162,7 @@ storeTests = do
       it "should keep only the newest skipped message keys" testGetSkippedMsgKeys
       describe "Work items" $ do
         it "should getPendingQueueMsg" testGetPendingQueueMsg
+        it "should getPendingQueueMsg with the receive queue only for HELLO and CONN_INFO" testGetPendingQueueMsgRcvQueue
         it "should getPendingServerCommand" testGetPendingServerCommand
         it "should getNextRcvChunkToDownload" testGetNextRcvChunkToDownload
         it "should getNextRcvFileToDecrypt" testGetNextRcvFileToDecrypt
@@ -892,6 +893,19 @@ testGetPendingQueueMsg st = do
 
     Right (Just (Nothing, PendingMsgData {msgId})) <- getPendingQueueMsg db connId sq
     msgId `shouldBe` InternalId 2
+
+testGetPendingQueueMsgRcvQueue :: DBStore -> Expectation
+testGetPendingQueueMsgRcvQueue st = do
+  g <- C.newRandom
+  withTransaction st $ \db -> do
+    Right (connId, rq) <- createRcvConn db g cData1 {connId = ""} rcvQueue1 SCMInvitation
+    Right sq <- upgradeRcvConnToDuplex db connId sndQueue1
+    testCreateSndMsg_ db "" connId sq $ mkSndMsgData (InternalId 1) (InternalSndId 1) "hash_dummy"
+    Right (Just (Nothing, PendingMsgData {msgId = InternalId 1})) <- getPendingQueueMsg db connId sq
+    forM_ [AM_HELLO_, AM_CONN_INFO, AM_CONN_INFO_REPLY] $ \t -> do
+      DB.execute db "UPDATE messages SET msg_type = ? WHERE conn_id = ? AND internal_id = ?" (t, connId, 1 :: Int)
+      Right (Just (Just rq', PendingMsgData {msgId = InternalId 1})) <- getPendingQueueMsg db connId sq
+      rq' `shouldBe` rq
 
 testGetPendingServerCommand :: DBStore -> Expectation
 testGetPendingServerCommand st = do
