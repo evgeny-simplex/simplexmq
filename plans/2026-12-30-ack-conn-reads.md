@@ -35,6 +35,15 @@ sequenceDiagram
 ## Effects
 
 - The connection types, the errors and the receipts are the same.
+- `sendRcpt` takes `Connection' 'CDuplex () SndQueue`, so any use of a receive queue there is a compile error.
+
+## Open pull requests
+
+- #2095 (keep receiving while a server is slow) replaces `ackMessage'` with `prepareStep` and `commitStep`,
+  and enqueues the receipt through `getDuplexConn`, which calls `getConn`.
+  If #2095 merges after this change, its resolution keeps the lighter read for the receipt,
+  with a variant of `getDuplexConn` or the `()` type, or the saving is lost without a failing test.
+- #2079 and #2028, earlier versions of that work, change `ackMessage'` too.
 
 ## Tests
 
