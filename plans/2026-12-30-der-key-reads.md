@@ -54,3 +54,17 @@ flowchart LR
   give the same result as the ASN.1 path.
 - "X509 key encoding": encoding and decoding, as before.
 - A/B of allocation against master in the simplex-chat CLI, with the method of the costs page.
+
+## Results
+
+- Reduced build 52846340998: the encryption tests and the functional tests passed,
+  375 examples, and 365 with the PostgreSQL agent store; "X509 key decoding as ASN.1" passed 100 cases per key type.
+- A/B on an x86-64 builder, simplex-chat master 55fd5cdf9d with simplexmq master 94a855e01 and with this change,
+  a group of 20 with delivery receipts and a direct pair, allocation per message from `+RTS -s`:
+
+  | Unit | Master | Change |
+  |---|---|---|
+  | group message sent to 19 members, with its 19 receipts | 54.1 MiB | −7.45 MiB (−14.1%) |
+  | group message received, with the receipt sent | 2.61 MiB | −354 KiB (−13.6%) |
+  | direct message sent, with its receipt | 3.59 MiB | −300 KiB (−8.4%) |
+  | direct message received, with the receipt sent | 2.65 MiB | −356 KiB (−13.4%) |
