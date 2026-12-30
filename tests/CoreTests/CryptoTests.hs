@@ -1,3 +1,5 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -9,7 +11,7 @@ module CoreTests.CryptoTests (cryptoTests) where
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.Concurrent.STM
-import Control.Exception (evaluate)
+import Control.Exception (SomeException, evaluate, try)
 import Control.Monad (forM, forM_, zipWithM)
 import Control.Monad.Except
 import Crypto.Cipher.AES (AES256)
@@ -147,6 +149,7 @@ cryptoTests = do
     describe "Ed448" $ testDecodingAsASN1 C.SEd448
     describe "X25519" $ testDecodingAsASN1 C.SX25519
     describe "X448" $ testDecodingAsASN1 C.SX448
+    it "should decode changed prefixes, other encodings and typed keys as the ASN.1 decoder" testDecodingChangedAsASN1
   describe "X509 chains" $ do
     it "should validate certificates" testValidateX509
     it "should validate a session certificate signed by the online certificate" testValidateSessionCertificate
@@ -350,6 +353,53 @@ testDecodingAsASN1 alg = it "should decode keys and their changed encodings as t
     encodings i b s =
       let n = i `mod` B.length s
        in [s, s <> "\0", B.take n s, B.take n s <> B.singleton (toEnum $ fromIntegral b) <> B.drop (n + 1) s]
+
+testDecodingChangedAsASN1 :: IO ()
+testDecodingChangedAsASN1 = do
+  g <- C.newRandom
+  forM_ [C.Alg C.SEd25519, C.Alg C.SEd448, C.Alg C.SX25519, C.Alg C.SX448] $ \(C.Alg a) -> do
+    (k, pk) <- atomically $ C.generateAKeyPair a g
+    let pub = C.encodePubKey k
+        priv = C.encodePrivKey pk
+    forM_ (pub : priv : changed 12 pub ++ changed 16 priv ++ longForm 12 pub ++ longForm 16 priv) $ \s -> do
+      sameOutcome (C.decodePubKey @C.APublicKey s) (C.decodeASNKey s >>= C.x509ToPublic)
+      sameOutcome (C.decodePrivKey @C.APrivateKey s) (C.decodeASNKey s >>= C.x509ToPrivate)
+    typedPub @(C.PublicKey 'C.Ed25519) pub
+    typedPub @(C.PublicKey 'C.Ed448) pub
+    typedPub @(C.PublicKey 'C.X25519) pub
+    typedPub @(C.PublicKey 'C.X448) pub
+    typedPub @C.APublicVerifyKey pub
+    typedPub @C.APublicDhKey pub
+    typedPriv @(C.PrivateKey 'C.Ed25519) priv
+    typedPriv @(C.PrivateKey 'C.Ed448) priv
+    typedPriv @(C.PrivateKey 'C.X25519) priv
+    typedPriv @(C.PrivateKey 'C.X448) priv
+    typedPriv @C.APrivateSignKey priv
+    typedPriv @C.APrivateDhKey priv
+  forM_ malformed $ \s -> do
+    sameOutcome (C.decodePubKey @C.APublicKey s) (C.decodeASNKey s >>= C.x509ToPublic)
+    sameOutcome (C.decodePrivKey @C.APrivateKey s) (C.decodeASNKey s >>= C.x509ToPrivate)
+  where
+    changed n s = [B.take i s <> B.singleton (toEnum v) <> B.drop (i + 1) s | i <- [0 .. n - 1], v <- [0 .. 255]]
+    longForm n s = [B.take i s <> "\x81" <> B.drop i s | i <- [1 .. n - 1]]
+    typedPub :: forall k. (C.CryptoPublicKey k, Show k) => B.ByteString -> Expectation
+    typedPub s = sameOutcome (C.decodePubKey @k s) (C.decodeASNKey s >>= C.x509ToPublic >>= C.pubKey)
+    typedPriv :: forall k. (C.CryptoPrivateKey k, Show k) => B.ByteString -> Expectation
+    typedPriv s = sameOutcome (C.decodePrivKey @k s) (C.decodeASNKey s >>= C.x509ToPrivate >>= C.privKey)
+    malformed =
+      [ "\x30\x0a\x30\x05\x06\x03\x2b\x65\x6e\x03\x01\x3d",
+        "\x02\x01\x00\x03\x01\x3d",
+        "\x30\x2a\x30\x05\x06\x03\x2b\x65\x6e\x03\x21\x00" <> B.replicate 32 '\1' <> "\x03\x01\x3d",
+        "\x30\x0f\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x6e\x04\x03\x03\x01\x3d"
+      ]
+
+sameOutcome :: Show a => Either String a -> Either String a -> Expectation
+sameOutcome x y = do
+  x' <- outcome x
+  y' <- outcome y
+  x' `shouldBe` y'
+  where
+    outcome r = first (\(e :: SomeException) -> show e) <$> try (evaluate $ let s = show r in length s `seq` s)
 
 testValidateX509 :: IO ()
 testValidateX509 = do

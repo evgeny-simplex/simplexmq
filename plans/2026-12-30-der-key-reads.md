@@ -47,11 +47,34 @@ flowchart LR
 - The stored format, the accepted inputs and the error texts are unchanged.
 - Keys from the network are decoded in the same way.
 
+## The encoding rule
+
+contributing/CODE.md: "You MUST NOT add ad hoc encoding, parsing or decoding functions for these forms."
+The fast path is inside `decodePubKey` and `decodePrivKey`, the decoders that the `Encoding`, `StrEncoding`,
+`FromField` and `FromJSON` instances of keys already call, so the instances and their callers stay as they are.
+It accepts the same inputs and returns the same keys and errors as the ASN.1 path, which the tests check,
+so the form is decoded by one decoder with one accepted set, as before.
+
+## Open pull requests
+
+- #2039 (reject keys and certificates with invalid encoding), consolidated in #2102,
+  changes `decodeASNKey`, which this change keeps as the fallback, so the two compose.
+  Their tests add lines at the same place of tests/CoreTests/CryptoTests.hs, a textual conflict.
+  With #2039 merged first, the tests of this change compare the fast path with the hardened ASN.1 path.
+
 ## Tests
 
 - "X509 key decoding as ASN.1" (tests/CoreTests/CryptoTests.hs), for each key type:
   random keys, their encodings with a byte appended, cut at a random length, and with a random byte at a random position,
   give the same result as the ASN.1 path.
+- "should decode changed prefixes, other encodings and typed keys as the ASN.1 decoder",
+  with the outcome of each decoding compared with the ASN.1 path, exceptions included, for a key pair of each type:
+  - each byte of the 12-byte and 16-byte prefixes set to each of its 256 values,
+    the unused-bits count of the BIT STRING among them;
+  - a BER long-form length byte (0x81) inserted at each position of the prefixes;
+  - public encodings decoded as private keys and private encodings as public keys;
+  - decoding to each typed key of the four algorithms and to the signature and DH key types;
+  - the four malformed inputs of #2039's `testInvalidKeyEncoding`.
 - "X509 key encoding": encoding and decoding, as before.
 - A/B of allocation against master in the simplex-chat CLI, with the method of the costs page.
 
