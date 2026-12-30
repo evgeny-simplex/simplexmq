@@ -926,7 +926,7 @@ acceptContactAsync' c corrId connId enableNtfs invId ownConnInfo pqSupport subMo
 
 ackMessageAsync' :: AgentClient -> ACorrId -> ConnId -> AgentMsgId -> Maybe MsgReceiptInfo -> AM ()
 ackMessageAsync' c corrId connId msgId rcptInfo_ = do
-  SomeConn cType _ <- withStore c (`getConn` connId)
+  SomeConn cType _ <- withStore c (`getConnWithSndQueues` connId)
   case cType of
     SCDuplex -> enqueueAck
     SCRcv -> enqueueAck
@@ -2628,7 +2628,7 @@ withConnLockNotify c connId name action = do
 
 ackMessage' :: AgentClient -> Maybe AsyncCmdId -> ConnId -> AgentMsgId -> Maybe MsgReceiptInfo -> AM ()
 ackMessage' c cmdId_ connId msgId rcptInfo_ = withConnLockNotify c connId "ackMessage" $ do
-  SomeConn _ conn <- withStore c (`getConn` connId)
+  SomeConn _ conn <- withStore c (`getConnWithSndQueues` connId)
   case conn of
     DuplexConnection {} -> ack $ sendRcpt conn
     RcvConnection {} -> ack $ pure ()
@@ -2648,7 +2648,7 @@ ackMessage' c cmdId_ connId msgId rcptInfo_ = withConnLockNotify c connId "ackMe
         Left e -> throwE $ storeError e
     del :: AM ()
     del = withStore' c $ \db -> deleteMsg db connId (InternalId msgId) >> mapM_ (deleteCommand db) cmdId_
-    sendRcpt :: Connection 'CDuplex -> AM ()
+    sendRcpt :: Connection' 'CDuplex () SndQueue -> AM ()
     sendRcpt (DuplexConnection cData _ sqs) = do
       msg@RcvMsg {msgType, msgReceipt} <- withStore c $ \db -> getRcvMsg db connId $ InternalId msgId
       case rcptInfo_ of
