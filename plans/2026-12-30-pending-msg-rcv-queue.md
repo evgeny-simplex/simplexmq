@@ -42,3 +42,16 @@ sequenceDiagram
   the same message with the types `HELLO`, `CONN_INFO` and `CONN_INFO_REPLY` gets the connection's receive queue.
 - The agent's connection tests, which send `HELLO`, `CONN_INFO` and `CONN_INFO_REPLY` (`/SMP client agent/`).
 - A/B of allocation against master in the simplex-chat CLI, with the method of the costs page.
+
+## Results
+
+- Reduced build 52851777775: the store tests and the functional tests passed, 311 examples with the PostgreSQL agent store.
+- A/B on an x86-64 builder, simplex-chat master 55fd5cdf9d with simplexmq master 94a855e01 and with this change,
+  a group of 20 with delivery receipts and a direct pair, allocation per message from `+RTS -s`:
+
+  | Unit | Master | Change |
+  |---|---|---|
+  | group message sent to 19 members, with its 19 receipts | 54.1 MiB | −853 KiB (−1.6%) |
+  | group message received, with the receipt sent | 2.61 MiB | −44 KiB (−1.7%) |
+  | direct message sent, with its receipt | 3.59 MiB | −52 KiB (−1.4%) |
+  | direct message received, with the receipt sent | 2.65 MiB | −61 KiB (−2.3%) |
