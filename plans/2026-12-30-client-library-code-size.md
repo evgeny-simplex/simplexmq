@@ -6,8 +6,8 @@ The app cores grow toward the iOS size limit, which stops new features.
 
 | Build | ghc-options of the library |
 |---|---|
-| with `client_library`: the Android, iOS and Windows cores | `-O1 -funfolding-use-threshold=30 -funfolding-creation-threshold=250`, after the stanza's `-O2` |
-| without `client_library`: the servers, the CLI, the desktop cores of Linux and macOS | `-O2`, unchanged |
+| with `client_library`: simplex-chat's app cores of Android, iOS, Windows, Linux and macOS, its CLI of the Docker image and its light support bot | `-O1 -funfolding-use-threshold=30 -funfolding-creation-threshold=250`, after the stanza's `-O2` |
+| without `client_library`: the servers, simplex-chat's CLI and bots of its releases | `-O2`, unchanged |
 
 ## Acceptance
 
@@ -39,6 +39,7 @@ Start with the chat list of 300 contacts and 60 groups: 85–89 ms on master, 84
 | image of 255 KB, both files | 600 ms, 92 ms | 602 ms, 92 ms |
 | peak live heap of the JPEG preview | 4.11 MB | 4.13 MB |
 
-Accepted, as a preview is made once per sent image or profile picture; the fix if it is not accepted is in simplex-chat's src/Simplex/Chat/Image.hs.
+The owner's answer to the preview allocation: "this is very bad".
+simplex-chat's src/Simplex/Chat/Image.hs keeps `-O2` and GHC's default thresholds in its `OPTIONS_GHC`, until the fit in C replaces its loops.
 
 GHC command lines (`cabal build -v2`): with `client_library`, `-O2 -O1 -funfolding-use-threshold=30 -funfolding-creation-threshold=250`; without it, `-O2`.
