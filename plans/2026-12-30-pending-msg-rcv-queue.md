@@ -51,7 +51,7 @@ sequenceDiagram
 
   | Unit | Master | Change |
   |---|---|---|
-  | group message sent to 19 members, with its 19 receipts | 54.1 MiB | −853 KiB (−1.6%) |
-  | group message received, with the receipt sent | 2.61 MiB | −44 KiB (−1.7%) |
-  | direct message sent, with its receipt | 3.59 MiB | −52 KiB (−1.4%) |
-  | direct message received, with the receipt sent | 2.65 MiB | −61 KiB (−2.3%) |
+  | group message sent to 19 members, with its 19 receipts | 52.8 MiB | −853 KiB (−1.6%) |
+  | group message received, with the receipt sent | 2.55 MiB | −44 KiB (−1.7%) |
+  | direct message sent, with its receipt | 3.51 MiB | −52 KiB (−1.4%) |
+  | direct message received, with the receipt sent | 2.59 MiB | −61 KiB (−2.3%) |
