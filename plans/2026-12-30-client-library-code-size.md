@@ -28,6 +28,14 @@ simplex-chat's Nix Android cores of fork CI, pinned to this branch, against mast
 | arm64 | 78,626,304 bytes | 70,506,976 bytes (−10.3%) | 70,699,072 bytes (−10.1%) |
 | armv7a | 84,068,048 bytes | 77,888,816 bytes (−7.4%) | 78,152,736 bytes (−7.0%) |
 
+simplex-chat's Nix iOS core of fork CI, pinned to this branch, at simplex-chat 32b9a77d8a,
+against master's of internal-release at 55fd5cdf9d, as archives before the app's linker removes unused code:
+
+| Archive | master | flags and Image.hs at `-O2` | `__text` |
+|---|---|---|---|
+| all packages and C libraries, libHSsimplex-chat-…-ghc9.14.2.a | 361,045,408 bytes | 338,575,592 bytes (−6.2%) | 121,941,828 → 111,614,916 bytes (−8.5%) |
+| simplex-chat, libHSsimplex-chat-….a | 99,629,728 bytes | 84,008,904 bytes (−15.7%) | 37,244,960 → 30,018,456 bytes (−19.4%) |
+
 A/B of simplex-chat master's code with and without the flags in both packages, x86-64, one box, interleaved, 3 rounds:
 
 | Per message, 300 messages | master | flags |
