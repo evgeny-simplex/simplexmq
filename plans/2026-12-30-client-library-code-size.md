@@ -21,6 +21,13 @@ Measured before, x86-64, code reachable from the C API: 39.8 → 32.2 MB (−19%
 
 ## Measured
 
+simplex-chat's Nix Android cores of fork CI, pinned to this branch, against master's:
+
+| libsimplex.so | master | flags, simplex-chat 8095d174cb | flags and Image.hs at `-O2`, simplex-chat 32b9a77d8a |
+|---|---|---|---|
+| arm64 | 78,626,304 bytes | 70,506,976 bytes (−10.3%) | 70,699,072 bytes (−10.1%) |
+| armv7a | 84,068,048 bytes | 77,888,816 bytes (−7.4%) | — |
+
 A/B of simplex-chat master's code with and without the flags in both packages, x86-64, one box, interleaved, 3 rounds:
 
 | Per message, 300 messages | master | flags |
