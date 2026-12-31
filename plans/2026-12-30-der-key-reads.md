@@ -87,7 +87,7 @@ so the form is decoded by one decoder with one accepted set, as before.
 
   | Unit | Master | Change |
   |---|---|---|
-  | group message sent to 19 members, with its 19 receipts | 54.1 MiB | −7.45 MiB (−14.1%) |
-  | group message received, with the receipt sent | 2.61 MiB | −354 KiB (−13.6%) |
-  | direct message sent, with its receipt | 3.59 MiB | −300 KiB (−8.4%) |
-  | direct message received, with the receipt sent | 2.65 MiB | −356 KiB (−13.4%) |
+  | group message sent to 19 members, with its 19 receipts | 52.8 MiB | −7.45 MiB (−14.1%) |
+  | group message received, with the receipt sent | 2.55 MiB | −354 KiB (−13.6%) |
+  | direct message sent, with its receipt | 3.51 MiB | −300 KiB (−8.4%) |
+  | direct message received, with the receipt sent | 2.59 MiB | −356 KiB (−13.4%) |
